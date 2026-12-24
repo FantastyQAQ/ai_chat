@@ -1,0 +1,39 @@
+#include <windows.h>
+#include "user/inc/app_info.h"
+
+IDI_ICON1 ICON DISCARDABLE "icon/app_256.ico"
+
+1 VERSIONINFO
+FILEVERSION APP_VERSION_MAJOR,APP_VERSION_MINOR,APP_VERSION_PATCH,0
+PRODUCTVERSION APP_VERSION_MAJOR,APP_VERSION_MINOR,APP_VERSION_PATCH,0
+FILEFLAGSMASK 0x3fL
+#ifndef NDEBUG
+FILEFLAGS VS_FF_DEBUG
+#else
+FILEFLAGS 0x0L
+#endif
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404b0"
+        BEGIN
+            VALUE "CompanyName", APP_AUTHOR
+            VALUE "FileDescription", APP_DISPLAY_NAME
+            VALUE "FileVersion", APP_VERSION
+            VALUE "InternalName", APP_NAME
+            VALUE "LegalCopyright", APP_COPYRIGHT
+            VALUE "OriginalFilename", "ai_chat.exe"
+            VALUE "ProductName", APP_DISPLAY_NAME
+            VALUE "ProductVersion", APP_VERSION
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x804, 1200
+    END
+END
+
+1 24 "app.manifest"

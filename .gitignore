@@ -1,0 +1,82 @@
+# qmake / MinGW 构建输出
+build/
+build-*/
+release/
+debug/
+Makefile*
+.qmake.stash
+*.o
+*.obj
+*.rc.o
+*.res
+*.exe
+*.dll
+*.a
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.map
+*.gcda
+*.gcno
+*.gch
+*.pch
+moc_*.cpp
+moc_*.h
+moc_*.moc
+moc_predefs.h
+qrc_*.cpp
+ui_*.h
+object_script.*
+target_wrapper.bat
+
+# 编译缓存 / 静态分析
+.cache/
+.ccache/
+compile_commands.json
+
+# IDE / AI 工具目录（本机配置，与工程本身无关）
+.vscode/
+.idea/
+.qtcreator/
+.qtc_clangd/
+.cursor/
+.claude/
+.trae/
+.codebuddy/
+.workbuddy/
+.qoder/
+.qoder-credits/
+.screenshots/
+*.pro.user
+*.pro.user.*
+
+# 本地临时 / 备份文件
+*.log
+*.tmp
+*.bak
+*.bak-*
+*.orig
+*.rej
+*.swp
+*~
+.claude_code_tmp/
+.deepseek_harness_tmp/
+
+# 打包输出（只保留 pack/pack_cfg.evb 配置）
+pack/output/
+pack/app_dll/
+pack/*.exe
+
+# 在线更新签名密钥与发布产物（私钥不得入库）
+update_keys/
+*.pem
+*.key
+*.sig
+publish_info/
+
+# 操作系统杂项
+Thumbs.db
+ehthumbs.db
+desktop.ini
+.DS_Store
