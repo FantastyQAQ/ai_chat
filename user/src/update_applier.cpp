@@ -20,12 +20,14 @@
  *  - 现在改为「按发布文件名直接落盘」（如 ai_chat_SV01.011.exe），
  *    校验通过后直接启动这个新文件并退出当前进程。整个过程完全不碰正在运行的
  *    exe，既没有改名动作，也不会被文件占用卡住；
- *  - 代价是旧版本文件会留在原目录（与历史版本并排），由用户自行删除。
+ *  - 代价是旧版本文件会留在原目录（与历史版本并排）；新版本启动时由
+ *    cleanup_old_versions() 把同目录下比当前版本旧的同系列 exe 删掉。
  */
 
 #include "update_applier.h"
 
 #include "app_info.h"
+#include "update_manifest.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -35,6 +37,7 @@
 #include <QProcessEnvironment>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <QTimer>
 
 namespace {
 
@@ -59,6 +62,58 @@ bool check_in_temp_dir(const QString &path)
     // 末尾补上 /，避免 ...\Temp 误匹配 ...\Temp Tools\ 之类同前缀的目录
     tempRoot += QLatin1Char('/');
     return QDir::fromNativeSeparators(path).toLower().startsWith(tempRoot);
+}
+
+/// 旧版本 exe 被占用时重试删除的间隔（毫秒）
+const int kOldVersionCleanupIntervalMs = 500;
+
+/// 旧版本 exe 最多尝试删除的次数（约 10 秒，足够旧进程完全退出）
+const int kOldVersionCleanupMaxAttempts = 20;
+
+/**
+ * @brief       取发布文件名的基础名（当前 exe 文件名去掉末尾的版本段）
+ *
+ * 与 get_publish_name() 的推导规则一致：如
+ * ai_chat_SV01.022.exe → ai_chat；文件名里没有版本段
+ * 或去掉后为空时，退回 APP_ORIGINAL_FILENAME 的基础名。
+ * @return      不含版本号的基础名
+ * @doxygen_sig_fp a4a86ca39eedc341
+ */
+QString get_publish_base_name()
+{
+    QString baseName = QFileInfo(UpdateApplier::get_exe_path()).completeBaseName();
+    static const QRegularExpression versionSuffix(QStringLiteral("[_-]?SV\\d+\\.\\d+$"));
+    baseName.remove(versionSuffix);
+    if (baseName.isEmpty())
+        baseName = QFileInfo(QLatin1String(APP_ORIGINAL_FILENAME)).completeBaseName();
+    return baseName;
+}
+
+/**
+ * @brief       尝试删除旧版本文件，删不掉的稍后重试
+ *
+ * 更新时新版本由旧进程启动，旧进程约 300 ms 后才退出；退出前它的 exe
+ * 仍被系统占用，QFile::remove 会失败。这里先把能删的删掉，删不掉的
+ * 按固定间隔重试，直到全部删除或次数用尽（超时静默放弃，不打扰用户）。
+ * @param[in]   {paths} const QStringList& 待删除文件的绝对路径
+ * @param[in]   {attemptsLeft} int 剩余尝试次数（含本次）
+ * @return      none
+ * @doxygen_sig_fp 18a350f83fdf9232
+ */
+void retry_remove_old_versions(const QStringList &paths, int attemptsLeft)
+{
+    QStringList remaining;
+    for (const QString &path : paths) {
+        if (QFile::exists(path) && !QFile::remove(path))
+            remaining.append(path);
+    }
+    if (remaining.isEmpty() || attemptsLeft <= 1)
+        return;
+
+    QTimer::singleShot(kOldVersionCleanupIntervalMs, QCoreApplication::instance(),
+                       [remaining, attemptsLeft]() {
+                           retry_remove_old_versions(remaining, attemptsLeft - 1);
+                       });
 }
 
 } // namespace
@@ -167,11 +222,7 @@ QString UpdateApplier::get_publish_name(const QString &version)
         return QString();
 
     // 去掉当前文件名末尾的版本段，得到不含版本号的基础名
-    QString baseName = QFileInfo(get_exe_path()).completeBaseName();
-    static const QRegularExpression versionSuffix(QStringLiteral("[_-]?SV\\d+\\.\\d+$"));
-    baseName.remove(versionSuffix);
-    if (baseName.isEmpty())
-        baseName = QFileInfo(QLatin1String(APP_ORIGINAL_FILENAME)).completeBaseName();
+    const QString baseName = get_publish_base_name();
 
     return baseName + QLatin1Char('_') + version + QStringLiteral(".exe");
 }
@@ -289,6 +340,67 @@ void UpdateApplier::cleanup_leftovers()
     QFile::remove(exePath + QStringLiteral(".new"));
     QFile::remove(QDir(QDir::tempPath())
                       .filePath(QLatin1String(APP_ORIGINAL_FILENAME) + QStringLiteral(".new")));
+}
+
+/**
+ * @brief       启动时清理程序目录里比当前版本旧的同系列 exe
+ *
+ * 在线更新采用「新版本按发布文件名独立落盘并直接启动」的方式，旧版本 exe
+ * 不会自己消失。新版本启动后由这里把同目录下形如
+ * <基础名>_SV<主>.<序>.exe 且版本严格低于 APP_VERSION 的旧程序删掉。
+ * 旧进程刚被新进程拉起，退出前仍占用着旧 exe，删不掉的部分交给
+ * retry_remove_old_versions() 在后台重试，不阻塞本进程启动。
+ *
+ * 安全边界：只动同目录、同基础名、带版本号且严格更旧的 exe；当前正在
+ * 运行的文件、不低于当前版本的文件（如用户另存的新版）一律不动；
+ * exe 路径不可信（EVB 把映像映射到临时目录）时不执行，避免误删临时文件。
+ * @return      none
+ * @doxygen_sig_fp 748422fd7639db1e
+ */
+void UpdateApplier::cleanup_old_versions()
+{
+    // 没有事件循环（无法延时重试）或 exe 路径不可信（EVB 临时目录）时不做
+    if (!QCoreApplication::instance() || !check_exe_path_trusted())
+        return;
+
+    int curMajor = 0;
+    int curMinor = 0;
+    if (!parse_version(QString::fromLatin1(APP_VERSION), &curMajor, &curMinor))
+        return;
+
+    const QFileInfo currentInfo(get_exe_path());
+    const QString dirPath = currentInfo.absolutePath();
+    const QString baseName = get_publish_base_name();
+
+    // 只匹配与发布命名一致的旧版文件：<基础名>_SV<主>.<序>.exe
+    const QRegularExpression oldNameRe(
+        QStringLiteral("^%1_SV(\\d+)\\.(\\d+)\\.exe$")
+            .arg(QRegularExpression::escape(baseName)),
+        QRegularExpression::CaseInsensitiveOption);
+
+    QStringList oldPaths;
+    const QFileInfoList entries =
+        QDir(dirPath).entryInfoList(QDir::Files | QDir::NoSymLinks);
+    for (const QFileInfo &entry : entries) {
+        // 当前正在运行的 exe 不删（哪怕文件名里的版本低于 APP_VERSION）
+        if (entry.fileName().compare(currentInfo.fileName(), Qt::CaseInsensitive) == 0)
+            continue;
+
+        const QRegularExpressionMatch match = oldNameRe.match(entry.fileName());
+        if (!match.hasMatch())
+            continue;
+
+        const int major = match.captured(1).toInt();
+        const int minor = match.captured(2).toInt();
+        // 版本不低于当前版本的不删：可能是用户自己另存的新版
+        if (major > curMajor || (major == curMajor && minor >= curMinor))
+            continue;
+
+        oldPaths.append(entry.absoluteFilePath());
+    }
+
+    if (!oldPaths.isEmpty())
+        retry_remove_old_versions(oldPaths, kOldVersionCleanupMaxAttempts);
 }
 
 /**

@@ -43,6 +43,9 @@ int main(int argc, char *argv[])
     // 在建窗口之前清理上次在线更新留下的 .old / .new 残留文件
     UpdateApplier::cleanup_leftovers();
 
+    // 清理程序目录中比当前版本旧的同系列 exe（占用时后台重试）
+    UpdateApplier::cleanup_old_versions();
+
     MainWindow window;
     window.show();
     return app.exec();

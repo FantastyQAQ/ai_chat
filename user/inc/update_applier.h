@@ -101,6 +101,14 @@ public:
     static bool start_new_version(const QString &newExePath, QString *error);
 
     /**
+     * @brief       启动时清理程序目录里比当前版本旧的同系列 exe（在线更新残留）
+     *
+     * @return      none
+     * @doxygen_sig_fp 4a5688be5d309984
+     */
+    static void cleanup_old_versions();
+
+    /**
      * @brief       启动时清理旧版替换方案留下的 .old / .new 残留
      *
      * @return      none
