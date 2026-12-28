@@ -202,8 +202,24 @@ public:
      *
      * @param[in]   {id} const QString& 对象标识
      * @return      none
+     * @doxygen_sig_fp c2efe0930aec2897
      */
     void cancel_upload(const QString &id);
+    /**
+     * @brief       尽力请求服务端删除文件（不要求附件仍在草稿任务列表中）
+     *
+     * @param[in]   {serverId} const QString& 服务端文件 ID
+     * @return      none
+     * @doxygen_sig_fp eea0043270a513be
+     */
+    void remove_server_file(const QString &serverId);
+    /**
+     * @brief       返回本地附件根目录（数据目录下的 attachments）
+     *
+     * @return      本地附件根目录路径
+     * @doxygen_sig_fp ae65748115380b11
+     */
+    QString attachments_dir() const;
     /**
      * @brief       关闭管理器并中止所有上传
      *
@@ -287,13 +303,6 @@ private:
      * @doxygen_sig_fp a1fa95d6c5ca19a7
      */
     void send_delete(const QString &serverId);
-    /**
-     * @brief       获取并创建附件存储目录
-     *
-     * @return      字符串结果
-     * @doxygen_sig_fp ae65748115380b11
-     */
-    QString attachments_dir() const;
     /**
      * @brief       将图片保存到本地附件目录
      *

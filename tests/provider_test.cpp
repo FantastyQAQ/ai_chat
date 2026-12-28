@@ -18,7 +18,152 @@
 #include "llm/openai_stream.h"
 #include "model_provider.h"
 
+#include <QHostAddress>
+#include <QPointer>
+#include <QSignalSpy>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QtTest/QtTest>
+
+namespace {
+
+/**
+ * @brief       构造 HTTP/1.1 SSE 分块响应头
+ *
+ * @return      响应头字节
+ * @doxygen_sig_fp 7f5fe7d0d103037d
+ */
+QByteArray sse_http_header()
+{
+    return QByteArrayLiteral("HTTP/1.1 200 OK\r\n"
+                             "Content-Type: text/event-stream\r\n"
+                             "Transfer-Encoding: chunked\r\n"
+                             "Connection: close\r\n"
+                             "\r\n");
+}
+
+/**
+ * @brief       把一段 SSE 字节编码为 HTTP chunked 块
+ *
+ * @param[in]   {payload} const QByteArray& 响应分块正文
+ * @return      chunked 编码字节
+ * @doxygen_sig_fp 58c5c4a1d6fe8960
+ */
+QByteArray encode_http_chunk(const QByteArray &payload)
+{
+    return QByteArray::number(payload.size(), 16) + "\r\n" + payload + "\r\n";
+}
+
+/// 仅监听本机回环的测试 SSE 服务器：收齐一个 POST 后按配置发送响应并可选保持连接
+struct LocalSseServer {
+    QTcpServer server;
+    QByteArray response_body;
+    bool keep_open = false;
+    int request_count = 0;
+    QVector<QPointer<QTcpSocket>> sockets;
+
+    /**
+     * @brief       启动本地回环测试服务器并配置响应内容
+     *
+     * @param[in]   {body} const QByteArray& 响应体字节
+     * @param[in]   {keep} bool 是否保持连接不关闭
+     * @return      监听成功返回 true
+     * @doxygen_sig_fp 3c71dbb1929bfa8d
+     */
+    bool start(const QByteArray &body, bool keep)
+    {
+        response_body = body;
+        keep_open = keep;
+        if (!server.listen(QHostAddress::LocalHost, 0))
+            return false;
+        QObject::connect(&server, &QTcpServer::newConnection, &server, [this]() {
+            while (server.hasPendingConnections()) {
+                QTcpSocket *socket = server.nextPendingConnection();
+                sockets.append(socket);
+                QObject::connect(socket, &QTcpSocket::readyRead, socket,
+                                 [this, socket, req_buf = QByteArray(), responded = false]() mutable {
+                    req_buf.append(socket->readAll());
+                    if (responded)
+                        return;
+                    const int header_end = req_buf.indexOf("\r\n\r\n");
+                    if (header_end < 0)
+                        return;
+                    int content_length = 0;
+                    const QList<QByteArray> lines = req_buf.left(header_end).split('\n');
+                    for (const QByteArray &line : lines) {
+                        const QByteArray t = line.trimmed();
+                        if (t.toLower().startsWith("content-length:"))
+                            content_length = t.mid(15).trimmed().toInt();
+                    }
+                    if (req_buf.size() < header_end + 4 + content_length)
+                        return;
+                    // 每个 HTTP 请求只回一次响应，后续到达的字节直接忽略
+                    responded = true;
+                    ++request_count;
+                    QByteArray wire = sse_http_header();
+                    if (!response_body.isEmpty())
+                        wire += encode_http_chunk(response_body);
+                    if (!keep_open)
+                        wire += "0\r\n\r\n";
+                    socket->write(wire);
+                    socket->flush();
+                    if (!keep_open)
+                        socket->disconnectFromHost();
+                });
+            }
+        });
+        return true;
+    }
+
+    /**
+     * @brief       返回本地测试服务器根地址
+     *
+     * @return      形如 http://127.0.0.1:port 的地址
+     * @doxygen_sig_fp a8b398611e93a97c
+     */
+    QString base_url() const
+    {
+        return QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort());
+    }
+
+    /**
+     * @brief       关闭所有已接受的测试连接
+     *
+     * @return      none
+     * @doxygen_sig_fp 66f174f022966c0d
+     */
+    void close_sockets()
+    {
+        for (const QPointer<QTcpSocket> &s : sockets) {
+            if (s)
+                s->close();
+        }
+    }
+};
+
+/**
+ * @brief       构造指向本地测试服务器的聊天请求
+ *
+ * @param[in]   {baseUrl} const QString& 本地服务根地址
+ * @param[in]   {protocol_name} const char* 协议常量
+ * @return      聊天请求参数
+ * @doxygen_sig_fp 16c4cca39221c4df
+ */
+llm::ChatRequest make_local_request(const QString &baseUrl, const char *protocol_name)
+{
+    llm::ChatRequest req;
+    req.baseUrl = baseUrl;
+    req.protocol = QString::fromLatin1(protocol_name);
+    req.apiKey = QStringLiteral("sk-test");
+    req.model = QStringLiteral("test-model");
+    llm::Message user;
+    user.role = QStringLiteral("user");
+    user.text = QStringLiteral("你好");
+    req.messages = DeepSeekAdapter::build_plain_messages({}, user);
+    return req;
+}
+
+} // namespace
 
 class ProviderTest : public QObject {
     Q_OBJECT
@@ -66,6 +211,34 @@ private slots:
      * @doxygen_sig_fp b8d10e7209f01483
      */
     void gateway_session_header_only_for_commandcode();
+    /**
+     * @brief       测试 message_stop 未断 TCP 时立即成功收尾
+     *
+     * @return      none
+     * @doxygen_sig_fp f790476a4827f612
+     */
+    void deepseek_message_stop_finishes_before_socket_close();
+    /**
+     * @brief       测试 OpenAI 无 DONE 关流时成功并保留 usage
+     *
+     * @return      none
+     * @doxygen_sig_fp a24b8de829c6d152
+     */
+    void openai_finish_without_done_succeeds();
+    /**
+     * @brief       测试 OpenAI 无 finish_reason 的 DONE 判为断流
+     *
+     * @return      none
+     * @doxygen_sig_fp 716411a58908c234
+     */
+    void openai_done_without_finish_reason_fails();
+    /**
+     * @brief       测试无名流内错误帧判 InvalidRequest 不重试
+     *
+     * @return      none
+     * @doxygen_sig_fp a52be18885801a51
+     */
+    void unnamed_stream_error_is_handled_without_retry();
 };
 
 /**
@@ -264,6 +437,138 @@ void ProviderTest::gateway_session_header_only_for_commandcode()
     QNetworkRequest no_session(QUrl(request.baseUrl + QStringLiteral("/messages")));
     DeepSeekAdapter::apply_gateway_headers(&no_session, request);
     QVERIFY(!no_session.hasRawHeader("CommandCode-Session-Id"));
+}
+
+/**
+ * @brief       测试服务端保持长连接时 message_stop 立即完成请求，后续坏帧不再生效
+ *
+ * @return      none
+ * @doxygen_sig_fp e2cb41a16c934b98
+ */
+void ProviderTest::deepseek_message_stop_finishes_before_socket_close()
+{
+    const QByteArray sse =
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"type\":\"message\",\"role\":\"assistant\",\"usage\":{\"input_tokens\":5,\"output_tokens\":0}}}\n\n"
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"你好\"}}\n\n"
+        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n"
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}\n\n"
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+        "data: {broken json\n\n";
+
+    LocalSseServer srv;
+    QVERIFY2(srv.start(sse, true), "本地回环端口监听失败");
+    DeepSeekAdapter adapter;
+    adapter.retry_policy.maxRetries = 0;
+    QSignalSpy finished_spy(&adapter, &LlmAdapter::request_finished);
+    QSignalSpy failed_spy(&adapter, &LlmAdapter::request_failed);
+
+    adapter.send_request(make_local_request(srv.base_url(), protocol::kDeepSeek));
+    QTRY_VERIFY_WITH_TIMEOUT(finished_spy.size() == 1, 2000);
+    QCOMPARE(failed_spy.size(), 0);
+    QVERIFY(!adapter.is_busy());
+
+    const QVector<llm::MessageBlock> blocks =
+        finished_spy.at(0).at(0).value<QVector<llm::MessageBlock>>();
+    QCOMPARE(blocks.size(), 1);
+    QCOMPARE(blocks.at(0).text, QStringLiteral("你好"));
+
+    // 随后关闭服务端 socket，已完成的请求不得再发任何 finished/failed 信号
+    srv.close_sockets();
+    QTest::qWait(150);
+    QCOMPARE(finished_spy.size(), 1);
+    QCOMPARE(failed_spy.size(), 0);
+    QCOMPARE(srv.request_count, 1);
+}
+
+/**
+ * @brief       测试 OpenAI 流无 [DONE] 直接 EOF 时凭 finish_reason 与 EOF 兜底成功
+ *
+ * @return      none
+ * @doxygen_sig_fp 4789bcdd56f5aabf
+ */
+void ProviderTest::openai_finish_without_done_succeeds()
+{
+    const QByteArray sse =
+        "data: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":6,\"total_tokens\":17}}\n\n";
+
+    LocalSseServer srv;
+    QVERIFY2(srv.start(sse, false), "本地回环端口监听失败");
+    DeepSeekAdapter adapter;
+    adapter.retry_policy.maxRetries = 0;
+    QSignalSpy finished_spy(&adapter, &LlmAdapter::request_finished);
+    QSignalSpy failed_spy(&adapter, &LlmAdapter::request_failed);
+
+    adapter.send_request(make_local_request(srv.base_url(), protocol::kOpenAiCompletions));
+    QTRY_VERIFY_WITH_TIMEOUT(finished_spy.size() == 1, 2000);
+    QCOMPARE(failed_spy.size(), 0);
+
+    const llm::Usage usage = finished_spy.at(0).at(2).value<llm::Usage>();
+    QCOMPARE(usage.inputTokens, qint64(11));
+    QCOMPARE(usage.outputTokens, qint64(6));
+    QCOMPARE(finished_spy.at(0).at(1).toString(), QStringLiteral("end_turn"));
+    srv.close_sockets();
+}
+
+/**
+ * @brief       测试 OpenAI 流只有 [DONE] 没有 finish_reason 时判为 StreamClosed
+ *
+ * @return      none
+ * @doxygen_sig_fp 179f16c4382aaaac
+ */
+void ProviderTest::openai_done_without_finish_reason_fails()
+{
+    const QByteArray sse =
+        "data: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n"
+        "data: [DONE]\n\n";
+
+    LocalSseServer srv;
+    QVERIFY2(srv.start(sse, false), "本地回环端口监听失败");
+    DeepSeekAdapter adapter;
+    adapter.retry_policy.maxRetries = 0;
+    QSignalSpy finished_spy(&adapter, &LlmAdapter::request_finished);
+    QSignalSpy failed_spy(&adapter, &LlmAdapter::request_failed);
+
+    adapter.send_request(make_local_request(srv.base_url(), protocol::kOpenAiCompletions));
+    QTRY_VERIFY_WITH_TIMEOUT(failed_spy.size() == 1, 2000);
+    QCOMPARE(finished_spy.size(), 0);
+    const llm::LlmError err = failed_spy.at(0).at(0).value<llm::LlmError>();
+    QCOMPARE(err.code, llm::LlmErrorCode::StreamClosed);
+    srv.close_sockets();
+}
+
+/**
+ * @brief       测试不带 event: 行的流内错误帧被识别为不可重试 InvalidRequest
+ *
+ * @return      none
+ * @doxygen_sig_fp 8b89caaeeded37b9
+ */
+void ProviderTest::unnamed_stream_error_is_handled_without_retry()
+{
+    const QByteArray sse =
+        "data: {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"bad param\"}}\n\n";
+
+    LocalSseServer srv;
+    QVERIFY2(srv.start(sse, true), "本地回环端口监听失败");
+    DeepSeekAdapter adapter;
+    adapter.retry_policy.maxRetries = 0;
+    QSignalSpy finished_spy(&adapter, &LlmAdapter::request_finished);
+    QSignalSpy failed_spy(&adapter, &LlmAdapter::request_failed);
+
+    adapter.send_request(make_local_request(srv.base_url(), protocol::kDeepSeek));
+    QTRY_VERIFY_WITH_TIMEOUT(failed_spy.size() == 1, 2000);
+    QCOMPARE(finished_spy.size(), 0);
+    const llm::LlmError err = failed_spy.at(0).at(0).value<llm::LlmError>();
+    QCOMPARE(err.code, llm::LlmErrorCode::InvalidRequest);
+    QVERIFY(!adapter.is_busy());
+
+    srv.close_sockets();
+    QTest::qWait(150);
+    QCOMPARE(failed_spy.size(), 1);
+    QCOMPARE(finished_spy.size(), 0);
+    QCOMPARE(srv.request_count, 1); // 验证服务端只收到 1 次 POST，未发生自动重试
 }
 
 /**

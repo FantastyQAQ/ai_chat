@@ -134,13 +134,14 @@ public:
     void set_model_choices(const QVector<ModelProvider> &providers, const QString &providerId,
                            const QString &model);
     /**
-     * @brief       设置深度思考与联网搜索是否可用（仅 DeepSeek 协议支持）
+     * @brief       设置深度思考与联网搜索是否可用（思考仅 DeepSeek 账号支持，搜索仅 deepseek-flash 支持）
      *
-     * @param[in]   {enabled} bool 是否可用
+     * @param[in]   {thinking_enabled} bool 深度思考是否可用
+     * @param[in]   {search_enabled} bool 联网搜索是否可用
      * @return      none
-     * @doxygen_sig_fp 8c68e75806a896dd
+     * @doxygen_sig_fp 8382f7cabfb304d6
      */
-    void set_deepseek_options_enabled(bool enabled);
+    void set_deepseek_options_enabled(bool thinking_enabled, bool search_enabled);
     /**
      * @brief       返回深度思考开关是否勾选
      *
@@ -335,4 +336,6 @@ private:
 
     QVector<llm::MessageAttachment> m_drafts;
     bool m_sending = false;
+    bool m_thinking_options = true;   // 当前选中模型是否支持深度思考（非 DeepSeek 协议关闭）
+    bool m_search_options = true;     // 当前选中模型是否支持联网搜索（仅 deepseek-flash 开启）
 };

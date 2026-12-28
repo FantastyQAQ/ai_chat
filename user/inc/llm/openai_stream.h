@@ -40,6 +40,14 @@ public:
      */
     void reset();
 
+    /**
+     * @brief       流 EOF 兜底补发结束事件
+     *
+     * @return      兜底产生的 Messages 风格事件列表
+     * @doxygen_sig_fp 7cc641598f55b85c
+     */
+    QVector<SseParser::Event> finish();
+
 private:
     /**
      * @brief       关闭当前打开的内容块

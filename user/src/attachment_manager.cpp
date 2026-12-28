@@ -258,9 +258,11 @@ QImage AttachmentManager::scale_image_if_needed(const QImage &image, bool *scale
         return image;
     if (scaled)
         *scaled = true;
-    return image.scaled(image.width() * kMaxImageEdge / max_edge,
-                        image.height() * kMaxImageEdge / max_edge,
-                        Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    // 使用 double 比例计算并保证目标宽/高至少为 1，避免极细长图整数除法把短边算成 0
+    const double ratio = double(kMaxImageEdge) / max_edge;
+    const int w = qMax(1, qRound(image.width() * ratio));
+    const int h = qMax(1, qRound(image.height() * ratio));
+    return image.scaled(w, h, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 }
 
 /**
@@ -664,6 +666,7 @@ void AttachmentManager::shutdown()
  * 非草稿任务直接移除，草稿保留以便界面继续显示。
  * @param[in]   {id} const QString& 对象标识
  * @return      none
+ * @doxygen_sig_fp 24d63675eddf68e6
  */
 void AttachmentManager::cancel_upload(const QString &id)
 {
@@ -688,6 +691,20 @@ void AttachmentManager::cancel_upload(const QString &id)
     emit attachment_updated(att);
     if (cb)
         cb(false, att, error);
+}
+
+/**
+ * @brief       尽力请求服务端删除不再使用的文件（不依赖草稿任务存在）
+ * @param[in]   {serverId} const QString& 服务端文件 ID
+ * @return      none
+ * @doxygen_sig_fp 242bbae4676b47c8
+ */
+void AttachmentManager::remove_server_file(const QString &serverId)
+{
+    const QString id = serverId.trimmed();
+    if (id.isEmpty() || m_shutdown)
+        return;
+    send_delete(id);
 }
 
 /**

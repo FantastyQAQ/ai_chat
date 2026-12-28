@@ -17,6 +17,7 @@
 
 #include "about_dialog.h"
 #include "app_info.h"
+#include "llm/deepseek_adapter.h"
 #include "online_update_dialog.h"
 #include "settings_dialog.h"
 #include "update_applier.h"
@@ -649,16 +650,15 @@ void MainWindow::on_error_status(const QString &text)
 }
 
 /**
- * @brief       信号：请求重试当前回复
+ * @brief       信号：请求重试指定助手消息
  *
- * @param[in]   {index} int 索引
+ * @param[in]   {index} int 助手消息在会话消息列表中的下标
  * @return      none
  * @doxygen_sig_fp 63ebc6501b913a1d
  */
 void MainWindow::on_retry_requested(int index)
 {
-    Q_UNUSED(index);
-    m_controller->retry_last_message();
+    m_controller->retry_message(index);
 }
 
 /**
@@ -741,6 +741,12 @@ void MainWindow::on_open_settings()
  */
 void MainWindow::restart_application()
 {
+    // EVB 临时映射路径下启动的新进程不可靠：提示用户手动重启，保留当前窗口不退出
+    if (!UpdateApplier::check_exe_path_trusted()) {
+        QMessageBox::warning(this, QStringLiteral("重启应用"),
+                             QStringLiteral("数据目录已更改，但当前程序位于临时运行目录，无法自动重启。\n请手动关闭并重新打开应用以使用新目录。"));
+        return;
+    }
     const QString exe = UpdateApplier::get_exe_path();
     const QString dir = UpdateApplier::get_exe_dir();
     if (!QProcess::startDetached(exe, QStringList(), dir)) {
@@ -764,7 +770,9 @@ void MainWindow::on_model_changed(const QString &providerId, const QString &mode
 {
     m_settings->set_selected_model(providerId, model);
     const QString proto = m_settings->provider(providerId).protocol;
-    m_input->set_deepseek_options_enabled(proto.isEmpty() || proto == QLatin1String(protocol::kDeepSeek));
+    const bool deepseek = proto.isEmpty() || proto == QLatin1String(protocol::kDeepSeek);
+    const bool extended = deepseek && DeepSeekAdapter::supports_deepseek_extensions(model);
+    m_input->set_deepseek_options_enabled(deepseek, extended);
     update_api_banner();
 }
 
@@ -803,7 +811,9 @@ void MainWindow::refresh_model_choices()
     m_input->set_model_choices(m_settings->providers(), m_settings->selected_provider_id(),
                                m_settings->selected_model());
     const QString proto = m_settings->provider(m_settings->selected_provider_id()).protocol;
-    m_input->set_deepseek_options_enabled(proto.isEmpty() || proto == QLatin1String(protocol::kDeepSeek));
+    const bool deepseek = proto.isEmpty() || proto == QLatin1String(protocol::kDeepSeek);
+    const bool extended = deepseek && DeepSeekAdapter::supports_deepseek_extensions(m_settings->selected_model());
+    m_input->set_deepseek_options_enabled(deepseek, extended);
 }
 
 /**

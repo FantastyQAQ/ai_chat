@@ -443,22 +443,28 @@ QVector<llm::StreamChunk> DeepSeekTranslator::process_event(const QString &event
             c.stopReason = stopReason;
             out.append(c);
         }
-        const QJsonValue titleVal = delta.value(QStringLiteral("title"));
+        // 与 chat-demo 一致：仅在正常结束（end_turn / max_tokens）时采用标题，并去除首尾空白
+        const bool title_allowed = stopReason == QLatin1String("end_turn")
+            || stopReason == QLatin1String("max_tokens");
         QString title;
-        if (titleVal.isString()) {
-            title = titleVal.toString();
-        } else if (titleVal.isObject()) {
-            const QJsonObject t = titleVal.toObject();
-            title = t.value(QStringLiteral("title")).toString();
-            if (title.isEmpty())
-                title = t.value(QStringLiteral("text")).toString();
-            if (title.isEmpty())
-                title = t.value(QStringLiteral("value")).toString();
-        }
-        if (title.isEmpty()) {
-            const QJsonValue topTitle = obj.value(QStringLiteral("title"));
-            if (topTitle.isString())
-                title = topTitle.toString();
+        if (title_allowed) {
+            const QJsonValue titleVal = delta.value(QStringLiteral("title"));
+            if (titleVal.isString()) {
+                title = titleVal.toString();
+            } else if (titleVal.isObject()) {
+                const QJsonObject t = titleVal.toObject();
+                title = t.value(QStringLiteral("title")).toString();
+                if (title.isEmpty())
+                    title = t.value(QStringLiteral("text")).toString();
+                if (title.isEmpty())
+                    title = t.value(QStringLiteral("value")).toString();
+            }
+            if (title.isEmpty()) {
+                const QJsonValue topTitle = obj.value(QStringLiteral("title"));
+                if (topTitle.isString())
+                    title = topTitle.toString();
+            }
+            title = title.trimmed();
         }
         if (!title.isEmpty()) {
             m_title = title;

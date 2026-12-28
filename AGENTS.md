@@ -33,9 +33,9 @@
 
 ## 测试
 
-`tests/ai_chat_tests.pro` 由 `tests/test_main.cpp` 汇总运行：`sse_parser_test.cpp`、`deepseek_translator_test.cpp`、`request_serialization_test.cpp`、`retry_policy_test.cpp`、`attachment_rules_test.cpp`、`history_archive_test.cpp`、`provider_test.cpp`。
+`tests/ai_chat_tests.pro` 由 `tests/test_main.cpp` 汇总运行：`sse_parser_test.cpp`、`deepseek_translator_test.cpp`、`request_serialization_test.cpp`、`retry_policy_test.cpp`、`attachment_rules_test.cpp`、`history_archive_test.cpp`、`provider_test.cpp`（含本地回环 QTcpServer 流式状态机测试）、`data_dir_test.cpp`、`chat_controller_test.cpp`（套件 key `controller`）。
 
 ## 待验证风险
 
-- 扩展模式（`safety_check.level=high`）下非图片 `document` 块可能被服务端以 400 拒绝；若实测如此，需要把纯文本类附件改为本地提取文本后发送，PDF/Office 提示不支持。
-- `deepseek-flash` / `deepseek-v4-pro` 与服务端工具协议可能随 API 更新变化。
+- 扩展模式（`safety_check.level=high`）下 `document` 文件块已实测可用（2026-12-28）；`deepseek-v4-pro` 输入模态仅 `text`（`/models` 元数据），不支持图片输入，仅支持文本与 document 附件。
+- `deepseek-flash` / `deepseek-v4-pro` 与服务端工具协议可能随 API 更新变化；`deepseek-v4-pro` 不支持服务端工具、`title` 与 `latest_reminder`。

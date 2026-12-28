@@ -69,6 +69,34 @@ private slots:
      * @doxygen_sig_fp e578ad5a47188f37
      */
     void request_body_switches();
+    /**
+     * @brief       测试历史 latest_reminder 快照回放与跨天去重
+     *
+     * @return      none
+     * @doxygen_sig_fp 8b5c6af6e43675e4
+     */
+    void latest_reminder_snapshot_per_round();
+    /**
+     * @brief       测试附件 file_id 失效文案的精确错误分类
+     *
+     * @return      none
+     * @doxygen_sig_fp f20c72e9c88d6f52
+     */
+    void http_error_file_classification_precise();
+    /**
+     * @brief       测试流内错误对象的错误码分类
+     *
+     * @return      none
+     * @doxygen_sig_fp 6bcf0b8fb7ba955d
+     */
+    void sse_error_object_classification();
+    /**
+     * @brief       测试 deepseek-v4-pro 自动省略工具、标题与 latest_reminder 扩展字段
+     *
+     * @return      none
+     * @doxygen_sig_fp 37f817641caaa261
+     */
+    void deepseek_v4_pro_omits_unsupported_extensions();
 };
 
 /**
@@ -89,6 +117,7 @@ void RequestSerializationTest::history_replay_and_reminder()
     llm::Message a1;
     a1.role = QStringLiteral("assistant");
     a1.status = QStringLiteral("done");
+    a1.latestReminder = QStringLiteral("2026-12-23,星期三,,Web,中文");
 
     llm::MessageBlock thinking;
     thinking.type = QStringLiteral("thinking");
@@ -172,6 +201,7 @@ void RequestSerializationTest::history_replay_and_reminder()
     llm::Message a2;
     a2.role = QStringLiteral("assistant");
     a2.status = QStringLiteral("done");
+    a2.latestReminder = QStringLiteral("2026-12-23,星期三,,Web,中文");
     llm::MessageBlock t4;
     t4.type = QStringLiteral("text");
     t4.text = QStringLiteral("第二答");
@@ -224,9 +254,8 @@ void RequestSerializationTest::history_replay_and_reminder()
 
     QCOMPARE(messages[0].toObject().value(QStringLiteral("role")).toString(), QStringLiteral("latest_reminder"));
     const QString reminder = messages[0].toObject().value(QStringLiteral("content")).toString();
-    QVERIFY(reminder.contains(QStringLiteral("2026年12月23日")));
-    QVERIFY(reminder.contains(QStringLiteral("星期三")));
-    QVERIFY(reminder.contains(QStringLiteral("Web")));
+    QVERIFY(reminder == QStringLiteral("2026-12-23,星期三,,Web,中文"));
+    QCOMPARE(reminder.split(QLatin1Char(','), Qt::KeepEmptyParts).size(), 5);
 
     QCOMPARE(messages[1].toObject().value(QStringLiteral("role")).toString(), QStringLiteral("user"));
     QCOMPARE(messages[1].toObject().value(QStringLiteral("content")).toString(), QStringLiteral("第一问"));
@@ -238,10 +267,21 @@ void RequestSerializationTest::history_replay_and_reminder()
     QCOMPARE(ac[0].toObject().value(QStringLiteral("text")).toString(), QStringLiteral("答案A答案B\n\n补充"));
     QCOMPARE(ac[1].toObject().value(QStringLiteral("type")).toString(), QStringLiteral("server_tool_use"));
     QCOMPARE(ac[1].toObject().value(QStringLiteral("id")).toString(), QStringLiteral("r1"));
-    QCOMPARE(ac[2].toObject().value(QStringLiteral("type")).toString(), QStringLiteral("web_fetch_tool_result"));
-    const QJsonObject fetch_content = ac[2].toObject().value(QStringLiteral("content")).toObject();
+    const QJsonObject content = ac[2].toObject();
+    QCOMPARE(content.value(QStringLiteral("type")).toString(), QStringLiteral("web_fetch_tool_result"));
+    QCOMPARE(content.value(QStringLiteral("kind")).toString(), QStringLiteral("read_link"));
+    QCOMPARE(content.value(QStringLiteral("tool_use_id")).toString(), QStringLiteral("r1"));
+    // signature 位于结果块顶层，不放入 web_fetch_result 内层
+    QCOMPARE(content.value(QStringLiteral("signature")).toString(), QStringLiteral("fetch_sig"));
+    const QJsonObject fetch_content = content.value(QStringLiteral("content")).toObject();
     QCOMPARE(fetch_content.value(QStringLiteral("type")).toString(), QStringLiteral("web_fetch_result"));
-    QCOMPARE(fetch_content.value(QStringLiteral("signature")).toString(), QStringLiteral("fetch_sig"));
+    QVERIFY(!fetch_content.contains(QStringLiteral("signature")));
+    const QJsonObject document = fetch_content.value(QStringLiteral("content")).toObject();
+    QCOMPARE(document.value(QStringLiteral("type")).toString(), QStringLiteral("document"));
+    QCOMPARE(document.value(QStringLiteral("source")).toObject().value(QStringLiteral("data")).toString(),
+             QStringLiteral("正文"));
+    QCOMPARE(document.value(QStringLiteral("title")).toString(), QStringLiteral("E"));
+    QVERIFY(fetch_content.value(QStringLiteral("published_at")).isNull());
 
     const QString ac_dump = QString::fromUtf8(QJsonDocument(ac).toJson(QJsonDocument::Compact));
     QVERIFY(!ac_dump.contains(QStringLiteral("th_sig")));
@@ -335,9 +375,9 @@ void RequestSerializationTest::request_body_switches()
     req.titleEnabled = true;
     req.thinking = false;
     req.maxTokens = 256000;
-    req.model = QStringLiteral("deepseek-v4-pro");
+    req.model = QStringLiteral("deepseek-flash");
     const QJsonObject body = DeepSeekAdapter::build_request_body(req);
-    QCOMPARE(body.value(QStringLiteral("model")).toString(), QStringLiteral("deepseek-v4-pro"));
+    QCOMPARE(body.value(QStringLiteral("model")).toString(), QStringLiteral("deepseek-flash"));
     QCOMPARE(body.value(QStringLiteral("thinking")).toObject().value(QStringLiteral("type")).toString(),
              QStringLiteral("disabled"));
     QCOMPARE(body.value(QStringLiteral("max_tokens")).toInt(), 256000);
@@ -348,6 +388,218 @@ void RequestSerializationTest::request_body_switches()
              QStringLiteral("deepseek_web_search"));
     QCOMPARE(DeepSeekAdapter::normalize_base_url(QStringLiteral("https://api.deepseek.com///")),
              QStringLiteral("https://api.deepseek.com"));
+}
+
+/**
+ * @brief       测试历史 latest_reminder 快照在各轮 user 前按需插入
+ *
+ * @return      none
+ * @doxygen_sig_fp b15db92cfe690941
+ */
+void RequestSerializationTest::latest_reminder_snapshot_per_round()
+{
+    const QString r_dec26 = QStringLiteral("2026-12-26,星期六,,Web,中文");
+    const QString r_dec27 = QStringLiteral("2026-12-27,星期日,,Web,中文");
+
+    auto make_pair = [](const QString &q, const QString &a, const QString &reminder) {
+        QVector<llm::Message> pair;
+        llm::Message u;
+        u.role = QStringLiteral("user");
+        u.text = q;
+        pair.append(u);
+        llm::Message ans;
+        ans.role = QStringLiteral("assistant");
+        ans.status = QStringLiteral("done");
+        llm::MessageBlock tb;
+        tb.type = QStringLiteral("text");
+        tb.text = a;
+        ans.blocks.append(tb);
+        ans.latestReminder = reminder;
+        pair.append(ans);
+        return pair;
+    };
+
+    QVector<llm::Message> history = make_pair(QStringLiteral("q1"), QStringLiteral("a1"), r_dec26)
+        + make_pair(QStringLiteral("q2"), QStringLiteral("a2"), r_dec27)
+        + make_pair(QStringLiteral("q3"), QStringLiteral("a3"), r_dec27);
+    llm::Message current;
+    current.role = QStringLiteral("user");
+    current.text = QStringLiteral("q4");
+
+    // q2/q3 的 12月27日 快照相邻相同只插一次；当前问题无快照用传入日期兜底（同日再次去重不插）
+    QJsonArray out = DeepSeekAdapter::build_messages(history, current, QDate(2026, 12, 27));
+    QStringList roles;
+    for (const QJsonValue &v : out)
+        roles.append(v.toObject().value(QStringLiteral("role")).toString());
+    QCOMPARE(roles, QStringList({QStringLiteral("latest_reminder"), QStringLiteral("user"),
+                                 QStringLiteral("assistant"), QStringLiteral("latest_reminder"),
+                                 QStringLiteral("user"), QStringLiteral("assistant"),
+                                 QStringLiteral("user"), QStringLiteral("assistant"),
+                                 QStringLiteral("user")}));
+    QCOMPARE(out.at(0).toObject().value(QStringLiteral("content")).toString(), r_dec26);
+    QCOMPARE(out.at(3).toObject().value(QStringLiteral("content")).toString(), r_dec27);
+
+    // 历史快照与当前兜底日期不同（跨到 12月28日）时，当前 user 前再插一次兜底 reminder
+    out = DeepSeekAdapter::build_messages(history, current, QDate(2026, 12, 28));
+    QCOMPARE(out.size(), 10);
+    QCOMPARE(out.at(8).toObject().value(QStringLiteral("role")).toString(), QStringLiteral("latest_reminder"));
+    QVERIFY(out.at(8).toObject().value(QStringLiteral("content")).toString().contains(QStringLiteral("2026-12-28")));
+    QCOMPARE(out.at(9).toObject().value(QStringLiteral("content")).toString(), QStringLiteral("q4"));
+
+    // 旧版落盘的四段快照归一为合法五段并保留原日期，不被替换成今天的日期
+    QVector<llm::Message> legacy_history = history;
+    legacy_history[0].latestReminder = QStringLiteral("2026年12月26日,星期六,Web,简体中文");
+    legacy_history[1].latestReminder = QStringLiteral("2026年12月26日,星期六,Web,简体中文");
+    out = DeepSeekAdapter::build_messages(legacy_history, current, QDate(2026, 12, 28));
+    QCOMPARE(out.size(), 10);
+    QCOMPARE(out.at(0).toObject().value(QStringLiteral("content")).toString(), r_dec26);
+    QCOMPARE(out.at(3).toObject().value(QStringLiteral("content")).toString(), r_dec27);
+    QCOMPARE(out.at(8).toObject().value(QStringLiteral("content")).toString(),
+             QStringLiteral("2026-12-28,星期一,,Web,中文"));
+
+    // 缺少快照的历史轮（如 ZIP 导入）不插入 reminder，与 chat-demo 一致；当前提问仍带本轮兜底
+    QVector<llm::Message> no_snapshot = make_pair(QStringLiteral("q1"), QStringLiteral("a1"), QString());
+    out = DeepSeekAdapter::build_messages(no_snapshot, current, QDate(2026, 12, 28));
+    QCOMPARE(out.size(), 4);
+    QCOMPARE(out.at(0).toObject().value(QStringLiteral("role")).toString(), QStringLiteral("user"));
+    QCOMPARE(out.at(1).toObject().value(QStringLiteral("role")).toString(), QStringLiteral("assistant"));
+    QCOMPARE(out.at(2).toObject().value(QStringLiteral("role")).toString(), QStringLiteral("latest_reminder"));
+    QCOMPARE(out.at(2).toObject().value(QStringLiteral("content")).toString(),
+             QStringLiteral("2026-12-28,星期一,,Web,中文"));
+    QCOMPARE(out.at(3).toObject().value(QStringLiteral("role")).toString(), QStringLiteral("user"));
+}
+
+/**
+ * @brief       测试 deepseek-v4-pro 自动省略不支持扩展并保留文档附件
+ *
+ * @return      none
+ * @doxygen_sig_fp 498a991d898196d3
+ */
+void RequestSerializationTest::deepseek_v4_pro_omits_unsupported_extensions()
+{
+    llm::Message u;
+    u.role = QStringLiteral("user");
+    u.text = QStringLiteral("你好");
+    llm::ChatRequest req;
+    req.model = QStringLiteral("deepseek-v4-pro");
+    req.thinking = true;
+    req.searchEnabled = true;
+    req.titleEnabled = true;
+    req.messages = DeepSeekAdapter::build_messages({}, u, QDate(2026, 12, 28));
+
+    const QJsonObject body = DeepSeekAdapter::build_request_body(req);
+    QCOMPARE(body.value(QStringLiteral("model")).toString(), QStringLiteral("deepseek-v4-pro"));
+    QVERIFY(!body.contains(QStringLiteral("tools")));
+    QVERIFY(!body.contains(QStringLiteral("title")));
+    QVERIFY(body.contains(QStringLiteral("thinking")));
+    QVERIFY(body.contains(QStringLiteral("safety_check")));
+
+    const QJsonArray out = body.value(QStringLiteral("messages")).toArray();
+    for (const QJsonValue &v : out)
+        QVERIFY(v.toObject().value(QStringLiteral("role")).toString() != QLatin1String("latest_reminder"));
+
+    // deepseek-flash 默认仍带完整扩展
+    req.model = QStringLiteral("deepseek-flash");
+    const QJsonObject flash_body = DeepSeekAdapter::build_request_body(req);
+    QVERIFY(flash_body.contains(QStringLiteral("tools")));
+    QVERIFY(flash_body.contains(QStringLiteral("title")));
+    QVERIFY(DeepSeekAdapter::supports_deepseek_extensions(req.model));
+
+    // v4-pro 基础消息：保留 document 文件块，跳过图片附件，助手仅回传纯文本
+    llm::Message with_doc;
+    with_doc.role = QStringLiteral("user");
+    with_doc.text = QStringLiteral("看下这份文档");
+    llm::MessageAttachment doc;
+    doc.id = QStringLiteral("a1");
+    doc.isImage = false;
+    doc.serverId = QStringLiteral("file-api-doc");
+    llm::MessageAttachment img;
+    img.id = QStringLiteral("a2");
+    img.isImage = true;
+    img.serverId = QStringLiteral("file-api-img");
+    with_doc.attachments = {doc, img};
+
+    const QJsonArray basic = DeepSeekAdapter::build_basic_messages({}, with_doc);
+    QCOMPARE(basic.size(), 1);
+    const QJsonArray content = basic.first().toObject().value(QStringLiteral("content")).toArray();
+    QCOMPARE(content.size(), 2);
+    QCOMPARE(content.at(0).toObject().value(QStringLiteral("type")).toString(), QStringLiteral("document"));
+    QCOMPARE(content.at(0).toObject().value(QStringLiteral("source")).toObject()
+                 .value(QStringLiteral("file_id")).toString(),
+             QStringLiteral("file-api-doc"));
+    QCOMPARE(content.at(1).toObject().value(QStringLiteral("type")).toString(), QStringLiteral("text"));
+    QVERIFY(DeepSeekAdapter::has_file_blocks(basic));
+
+    // build_request_body 双保险：即便传入带 latest_reminder 与 image 块的消息也会被剔除
+    llm::ChatRequest raw_req;
+    raw_req.model = QStringLiteral("deepseek-v4-pro");
+    raw_req.messages = DeepSeekAdapter::build_messages({}, with_doc, QDate(2026, 12, 28));
+    const QJsonObject raw_body = DeepSeekAdapter::build_request_body(raw_req);
+    const QJsonArray raw_messages = raw_body.value(QStringLiteral("messages")).toArray();
+    QCOMPARE(raw_messages.size(), 1);
+    const QJsonArray raw_content = raw_messages.first().toObject().value(QStringLiteral("content")).toArray();
+    QCOMPARE(raw_content.size(), 2);
+    QCOMPARE(raw_content.at(0).toObject().value(QStringLiteral("type")).toString(), QStringLiteral("document"));
+}
+
+/**
+ * @brief       测试 classify_http_error 的附件失效精确匹配与普通 400 不误判
+ *
+ * @return      none
+ * @doxygen_sig_fp 426fbca0e6047cbf
+ */
+void RequestSerializationTest::http_error_file_classification_precise()
+{
+    using llm::LlmErrorCode;
+    const auto body_with_msg = [](const QByteArray &msg) {
+        return QByteArray("{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"") + msg + "\"}}";
+    };
+
+    const llm::LlmError doc_err = llm::classify_http_error(
+        400, body_with_msg("document source block is not supported in this field"), QStringLiteral("req-1"));
+    QCOMPARE(doc_err.code, LlmErrorCode::InvalidRequest);
+    QVERIFY(!doc_err.fileRelated);
+
+    const QByteArray exact_msgs[] = {
+        "file_ids do not exist or are not created under your account: file-api-1",
+        "File data not found for file_id file-api-2",
+        "messages.0.content.0.source.file_id: invalid file_id",
+    };
+    for (const QByteArray &m : exact_msgs) {
+        const llm::LlmError e = llm::classify_http_error(400, body_with_msg(m));
+        QCOMPARE(e.code, LlmErrorCode::FileError);
+        QVERIFY(e.fileRelated);
+    }
+
+    // 非 400 状态即使文案相同也不判 FileError；413 仍判 InvalidRequest
+    const llm::LlmError not_found = llm::classify_http_error(404, body_with_msg(exact_msgs[0]));
+    QCOMPARE(not_found.code, LlmErrorCode::HttpError);
+    QVERIFY(!not_found.fileRelated);
+    const llm::LlmError too_large = llm::classify_http_error(413, body_with_msg("document too large"));
+    QCOMPARE(too_large.code, LlmErrorCode::InvalidRequest);
+    QVERIFY(!too_large.fileRelated);
+}
+
+/**
+ * @brief       测试流内错误对象 parse_sse_error_object 类型映射
+ *
+ * @return      none
+ * @doxygen_sig_fp 2385d5df16afc189
+ */
+void RequestSerializationTest::sse_error_object_classification()
+{
+    using llm::LlmErrorCode;
+    const QJsonObject perm = QJsonDocument::fromJson(
+        R"({"type":"error","error":{"type":"permission_error","message":"no permission"}})").object();
+    const llm::LlmError auth_err = llm::parse_sse_error_object(perm);
+    QCOMPARE(auth_err.code, LlmErrorCode::Auth);
+    QVERIFY(!llm::is_retryable_code(auth_err.code));
+
+    const QJsonObject invalid = QJsonDocument::fromJson(
+        R"({"type":"error","error":{"type":"invalid_request_error","message":"bad param"}})").object();
+    const llm::LlmError bad_req = llm::parse_sse_error_object(invalid);
+    QCOMPARE(bad_req.code, LlmErrorCode::InvalidRequest);
+    QVERIFY(!llm::is_retryable_code(bad_req.code));
 }
 
 /**

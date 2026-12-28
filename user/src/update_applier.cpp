@@ -124,11 +124,14 @@ void retry_remove_old_versions(const QStringList &paths, int attemptsLeft)
  * 路径来源按优先级：
  *  1. 环境变量 AI_CHAT_EXE（仅诊断/救急用，正常分发不设置）；
  *  2. QCoreApplication::applicationFilePath()，且不在系统临时目录下；
- *  3. 若上一步落在临时目录（EVB 把映像映射到了临时文件），退回
- *     「当前工作目录 + 原始文件名」，并要求该文件确实存在。
+ *  3. 若上一步落在临时目录（EVB 把映像映射到了临时文件），先取原始启动命令行
+ *     参数 QCoreApplication::arguments().value(0)，解析为真实存在的非临时目录 .exe
+ *     路径（发布文件名带版本号如 ai_chat_SV01.000.exe，不能用固定原始文件名去猜）；
+ *     仍拿不到时再退回「当前工作目录 + 原始文件名」，要求存在且不在临时目录。
  *
- * 之所以要第 3 步：更新文件放错目录会让用户找不到新版程序，宁可退回工作目录
- * 也不能拿临时文件当落地位置。
+ * 之所以要第 3 步：更新文件放错目录会让用户找不到新版程序；若命令行参数与
+ * 工作目录回退都拿不到可信路径则返回 applicationFilePath()（此时落在临时目录，
+ * check_exe_path_trusted() 为 false，自动更新与旧版清理都会安全跳过）。
  * @return      exe 绝对路径（正斜杠形式）；全部推断失败时返回applicationFilePath()
  * @doxygen_sig_fp d48ef81eea095933
  */
@@ -145,11 +148,27 @@ QString UpdateApplier::get_exe_path()
     if (!check_in_temp_dir(appPath))
         return appPath;
 
-    // ③ EVB 映射到临时文件：退回工作目录找同名文件
-    const QString candidate =
+    // ③ EVB 映射到临时文件：优先取原始启动命令行的可执行文件参数
+    const QStringList args = QCoreApplication::arguments();
+    if (!args.isEmpty()) {
+        const QFileInfo argInfo(args.value(0));
+        // canonicalFilePath 解析符号链接得到真实路径，文件不存在时退回绝对路径
+        const QString resolved = !argInfo.canonicalFilePath().isEmpty()
+                                     ? argInfo.canonicalFilePath()
+                                     : argInfo.absoluteFilePath();
+        const QFileInfo resolvedInfo(resolved);
+        if (!resolved.isEmpty() && resolvedInfo.isFile()
+            && resolvedInfo.suffix().compare(QStringLiteral("exe"), Qt::CaseInsensitive) == 0
+            && !check_in_temp_dir(resolved)) {
+            return QDir::fromNativeSeparators(resolved);
+        }
+    }
+
+    // ③ 兼容回退：工作目录下的原始文件名确实存在且不在临时目录
+    const QString fallback =
         QDir::fromNativeSeparators(QDir::current().filePath(QLatin1String(APP_ORIGINAL_FILENAME)));
-    if (QFile::exists(candidate))
-        return candidate;
+    if (QFileInfo(fallback).isFile() && !check_in_temp_dir(fallback))
+        return fallback;
 
     return appPath;
 }

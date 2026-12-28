@@ -171,6 +171,14 @@ public:
      * @doxygen_sig_fp ebbec603620ffad8
      */
     void resend_last_user(bool thinking, bool search);
+    /**
+     * @brief       按消息下标重试指定轮次（仅允许最后一轮，避免覆盖后续对话）
+     *
+     * @param[in]   {message_index} int 助手或用户消息下标
+     * @return      none
+     * @doxygen_sig_fp ea183dc69364a3b1
+     */
+    void retry_message(int message_index);
 
 signals:
     /**
@@ -318,17 +326,20 @@ private:
      */
     void after_uploads_ready(int user_index);
     /**
-     * @brief       处理单个附件上传结果
+     * @brief       处理单个附件上传结果并写回所属消息
      *
-     * @param[in]   {user_index} int 用户消息索引
-     * @param[in]   {attachment_id} const QString& 字符串参数
-     * @param[in]   {ok} bool 是否成功输出
+     * @param[in]   {session_id} const QString& 发起上传时的会话 ID
+     * @param[in]   {msg_index} int 附件所属消息下标
+     * @param[in]   {message_id} const QString& 附件所属消息 ID
+     * @param[in]   {attachment_id} const QString& 附件 ID
+     * @param[in]   {ok} bool 是否上传成功
      * @param[in]   {updated} const llm::MessageAttachment& 更新后的附件
      * @param[in]   {error} const QString& 错误信息
      * @return      none
-     * @doxygen_sig_fp 5e241de736a9046e
+     * @doxygen_sig_fp 6f1c3363e3c655bb
      */
-    void on_upload_phase_done(int user_index, const QString &attachment_id, bool ok,
+    void on_upload_phase_done(const QString &session_id, int msg_index, const QString &message_id,
+                              const QString &attachment_id, bool ok,
                               const llm::MessageAttachment &updated, const QString &error);
     /**
      * @brief       无适配器时直接标记该轮失败
@@ -415,6 +426,40 @@ private:
      * @doxygen_sig_fp 5cd6a3f273df5a6b
      */
     void refresh_session_meta();
+    /**
+     * @brief       解析重试入口的消息下标为对应的用户消息下标（不合法返回 -1）
+     *
+     * @param[in]   {message_index} int 传入的消息下标
+     * @return      用户消息下标，不合法返回 -1
+     * @doxygen_sig_fp 0f5ef5af719d41fd
+     */
+    int resolve_retry_user_index(int message_index) const;
+    /**
+     * @brief       判断指定用户消息是否属于当前最后一轮
+     *
+     * @param[in]   {user_index} int 用户消息下标
+     * @return      属于最后一轮返回 true
+     * @doxygen_sig_fp e5d39ce8413064b7
+     */
+    bool check_last_round(int user_index) const;
+    /**
+     * @brief       重置指定轮次助手占位并重新发起请求
+     *
+     * @param[in]   {user_index} int 用户消息下标
+     * @param[in]   {thinking} bool 是否开启深度思考
+     * @param[in]   {search} bool 是否开启联网搜索
+     * @return      none
+     * @doxygen_sig_fp d13cfeb5f0977c64
+     */
+    void resend_user_round(int user_index, bool thinking, bool search);
+    /**
+     * @brief       安全清理已删除会话的本地附件文件与服务端文件
+     *
+     * @param[in]   {session} const Session& 待删除的会话
+     * @return      none
+     * @doxygen_sig_fp 83721c48fb8e5b7d
+     */
+    void cleanup_session_attachments(const Session &session);
 
     AppSettings *m_settings = nullptr;
     SessionStore *m_store = nullptr;

@@ -121,6 +121,54 @@ QToolButton *create_fold_toggle(QWidget *parent, const QString &name)
 }
 
 /**
+ * @brief       清理链接目标中的尖括号字符
+ *
+ * @param[in]   {url} const QString& 原始 URL 字符串
+ * @return      移除尖括号后的 URL
+ * @doxygen_sig_fp 171b313f7118e629
+ */
+QString clean_link_url(const QString &url)
+{
+    // 用 <...> 包裹链接目标时 URL 内不能再出现尖括号，移除防止闭合后链接被截断
+    QString cleaned = url;
+    cleaned.remove(QLatin1Char('<'));
+    cleaned.remove(QLatin1Char('>'));
+    return cleaned;
+}
+
+/**
+ * @brief       把非代码文本段中的引用标记替换为链接
+ *
+ * @param[in]   {segment} const QString& 非围栏代码段文本
+ * @param[in]   {citations} const QVector<llm::Citation>& 引用来源列表
+ * @return      替换后的 Markdown 文本
+ * @doxygen_sig_fp cde39cd9d87ae555
+ */
+QString replace_citation_tokens(const QString &segment, const QVector<llm::Citation> &citations)
+{
+    // 同时匹配行内代码 `...`：命中代码跨度时原样保留，避免替换代码字面量中的 [citation:N]
+    static const QRegularExpression re(QStringLiteral("`[^`\\n]*`|\\[citation:(\\d+)\\]"));
+    QString replaced;
+    int last = 0;
+    auto it = re.globalMatch(segment);
+    while (it.hasNext()) {
+        const QRegularExpressionMatch m = it.next();
+        replaced += segment.mid(last, m.capturedStart() - last);
+        const int n = m.captured(1).toInt();
+        if (!m.captured(1).isEmpty() && n >= 1 && n <= citations.size()
+            && !citations.at(n - 1).url.isEmpty()) {
+            // 用 <...> 包裹 URL（CommonMark 标准写法），支持 URL 内含括号；on_content_anchor_clicked 已处理 http/https
+            replaced += QStringLiteral("[%1](<%2>)").arg(n).arg(clean_link_url(citations.at(n - 1).url));
+        } else {
+            replaced += m.captured(0);
+        }
+        last = m.capturedEnd();
+    }
+    replaced += segment.mid(last);
+    return replaced;
+}
+
+/**
  * @brief       判断字符格式是否为行内代码（等宽字体）
  *
  * @param[in]   {cf} const QTextCharFormat& 字符格式
@@ -482,6 +530,9 @@ void MessageWidget::clear_widget()
     m_error_label = nullptr;
     m_retry_button = nullptr;
     m_meta_label = nullptr;
+    // 控件子部件即将重建，清空内容缓存保证下次一定重新写入
+    m_last_thinking_text.clear();
+    m_last_markdown.clear();
 }
 
 /**
@@ -725,18 +776,36 @@ void MessageWidget::update_assistant(const llm::Message &message)
         m_thinking_toggle->setText(streaming ? QStringLiteral("处理中…")
                                              : QStringLiteral("已调用 %1 个工具").arg(tool_count));
     }
-    m_thinking_view->setPlainText(thinking);
-    apply_plain_line_height(m_thinking_view->document(), 165);
+    // 思考文本未变化时跳过 setPlainText，避免流式刷新频繁重置滚动条与选区
+    if (thinking != m_last_thinking_text) {
+        m_last_thinking_text = thinking;
+        QScrollBar *bar = m_thinking_view->verticalScrollBar();
+        const bool stick_bottom = !bar || (bar->maximum() - bar->value() <= 40);
+        const int old_value = bar ? bar->value() : 0;
+        m_thinking_view->setPlainText(thinking);
+        apply_plain_line_height(m_thinking_view->document(), 165);
+        // 用户上翻阅读思考过程（距底部超过 40px）时恢复原位置，贴底时保持贴底
+        if (bar)
+            bar->setValue(stick_bottom ? bar->maximum() : old_value);
+    }
     m_thinking_view->setVisible(has_thinking);
     m_process_body->setVisible(m_has_process && m_thinking_expanded);
 
     update_sources(collect_sources(message));
     update_error(message);
 
-    // 正文 Markdown：统一排版样式
+    // 正文 Markdown：内容未变化时跳过重排，需要重排时保护用户阅读位置
     const QString md = build_display_markdown(message);
-    m_content->setMarkdown(md);
-    style_content_document(m_content->document());
+    if (md != m_last_markdown) {
+        m_last_markdown = md;
+        QScrollBar *bar = m_content->verticalScrollBar();
+        const bool stick_bottom = !bar || (bar->maximum() - bar->value() <= 40);
+        const int old_value = bar ? bar->value() : 0;
+        m_content->setMarkdown(md);
+        style_content_document(m_content->document());
+        if (bar && !stick_bottom)
+            bar->setValue(old_value);
+    }
 
     // 元信息 / 状态
     QStringList meta;
@@ -777,31 +846,23 @@ QString MessageWidget::build_display_markdown(const llm::Message &message) const
     }
     QString md = parts.join(QStringLiteral("\n\n"));
 
-    // 把 [citation:N] 转成可点击链接
+    // 把 [citation:N] 转成可点击链接：按 ``` 围栏分段，只处理围栏外的文本段，避免误改代码块内容
     if (!citations.isEmpty()) {
-        QRegularExpression re(QStringLiteral("\\[citation:(\\d+)\\]"));
-        QString replaced;
-        int last = 0;
-        auto it = re.globalMatch(md);
-        while (it.hasNext()) {
-            const QRegularExpressionMatch m = it.next();
-            replaced += md.mid(last, m.capturedStart() - last);
-            const int n = m.captured(1).toInt();
-            if (n >= 1 && n <= citations.size() && !citations.at(n - 1).url.isEmpty()) {
-                replaced += QStringLiteral("[%1](%2)").arg(n).arg(citations.at(n - 1).url);
-            } else {
-                replaced += m.captured(0);
-            }
-            last = m.capturedEnd();
+        const QStringList segments = md.split(QStringLiteral("```"), Qt::KeepEmptyParts);
+        QString rebuilt;
+        for (int i = 0; i < segments.size(); ++i) {
+            if (i > 0)
+                rebuilt += QStringLiteral("```");
+            rebuilt += (i % 2 == 0) ? replace_citation_tokens(segments.at(i), citations)
+                                    : segments.at(i);
         }
-        replaced += md.mid(last);
-        md = replaced;
+        md = rebuilt;
 
         QStringList links;
         for (int i = 0; i < citations.size(); ++i) {
             const auto &c = citations.at(i);
             if (!c.url.isEmpty())
-                links << QStringLiteral("[%1](%2)").arg(i + 1).arg(c.url);
+                links << QStringLiteral("[%1](<%2>)").arg(i + 1).arg(clean_link_url(c.url));
         }
         if (!links.isEmpty())
             md += QStringLiteral("\n\n来源：") + links.join(QStringLiteral(" "));

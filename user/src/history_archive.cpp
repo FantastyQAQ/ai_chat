@@ -33,6 +33,7 @@
 #include <QMap>
 #include <QMimeDatabase>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QSet>
 #include <QUuid>
 #include <private/qzipreader_p.h>
@@ -44,6 +45,12 @@ const char kManifestPath[] = "manifest.json";
 const char kIndexPath[] = "chat_session_index.json";
 const char kUserPath[] = "user.json";
 const int kFormatVersion = 3;
+/// ZIP 单条 JSON 解压大小上限（16 MB）
+const qint64 kMaxJsonEntrySize = 16LL * 1024 * 1024;
+/// ZIP 单张图片解压大小上限（128 MB）
+const qint64 kMaxImageEntrySize = 128LL * 1024 * 1024;
+/// 单次导入图片累计解压总字节预算（1 GB），防止 Zip Bomb 撑爆内存
+const qint64 kMaxTotalImageBytes = 1024LL * 1024 * 1024;
 
 /// 错误文案与 chat-demo 保持一致，方便用户对照
 const QString kErrUnrecognized = QStringLiteral("无法识别该文件，请选择 DeepSeek 导出的历史对话 ZIP 文件");
@@ -176,7 +183,9 @@ bool json_count(const QJsonValue &value, qint64 *out)
  */
 bool is_safe_segment(const QString &id)
 {
-    if (id.isEmpty() || id == QLatin1String(".") || id == QLatin1String(".."))
+    if (id.isEmpty() || id.size() > 128 || id == QLatin1String(".") || id == QLatin1String(".."))
+        return false;
+    if (id.contains(QLatin1String("..")))
         return false;
     return !id.contains(QRegularExpression(QStringLiteral("[\\\\/:*?\"<>|\\x00-\\x1f]")));
 }
@@ -672,15 +681,31 @@ QJsonObject index_entry_of(const QJsonObject &session)
     return o;
 }
 
+/// 包装 QSaveFile：QZipWriter::close() 会调用设备 close()，此处改为仅 flush，避免触发 QSaveFile::close() 的 qFatal
+class ZipSaveFile : public QSaveFile {
+public:
+    using QSaveFile::QSaveFile;
+
+    /**
+     * @brief       仅刷新缓冲不关闭设备（供 QZipWriter::close 调用）
+     *
+     * @return      none
+     * @doxygen_sig_fp 37f38a0ea806e47b
+     */
+    void close() override { flush(); }
+};
+
 /**
- * @brief       写出归档 ZIP：manifest → 会话 JSON → 索引 → 图片原件，全部使用 STORE 方式
+ * @brief       以 QSaveFile 原子写出归档 ZIP：manifest → 会话 JSON → 索引 → 图片原件，全部使用 STORE 方式
  *
- * @param[in]   {zipPath} const QString& 目标路径
- * @param[in]   {sessions} const QVector<QPair<QString, QByteArray>>& 会话条目（名称与内容）
- * @param[in]   {index} const QByteArray& 索引内容
- * @param[in]   {images} const QVector<ImageJob>& 图片原件
+ * 所有内容先写入 ZipSaveFile 临时文件，writer.close()（仅 flush）校验状态无误后 commit 替换目标文件；
+ * 任何一步失败都 cancelWriting 并保留用户原有的同名目标文件。
+ * @param[in]   {zipPath} const QString& 目标 ZIP 路径
+ * @param[in]   {sessions} const QVector<QPair<QString, QByteArray>>& 会话条目列表
+ * @param[in]   {index} const QByteArray& 索引 JSON 字节
+ * @param[in]   {images} const QVector<ImageJob>& 待写入的图片原件列表
  * @param[out]  {error} QString* 错误信息输出
- * @return      操作是否成功
+ * @return      导出成功返回 true
  * @doxygen_sig_fp ddbbe216abe556f0
  */
 bool write_zip(const QString &zipPath, const QVector<QPair<QString, QByteArray>> &sessions,
@@ -689,46 +714,79 @@ bool write_zip(const QString &zipPath, const QVector<QPair<QString, QByteArray>>
     const QByteArray manifest =
         QJsonDocument(QJsonObject{{QStringLiteral("export_format_version"), kFormatVersion}})
             .toJson(QJsonDocument::Compact);
+
+    ZipSaveFile save_file(zipPath);
+    if (!save_file.open(QIODevice::WriteOnly))
+        return fail(error, QStringLiteral("导出失败：无法写入 %1").arg(zipPath));
+
     {
-        QZipWriter writer(zipPath);
-        if (writer.status() != QZipWriter::NoError)
+        QZipWriter writer(&save_file);
+        if (writer.status() != QZipWriter::NoError) {
+            writer.close();
+            save_file.cancelWriting();
             return fail(error, QStringLiteral("导出失败：无法写入 %1").arg(zipPath));
+        }
         writer.setCompressionPolicy(QZipWriter::NeverCompress);
         writer.addFile(QString::fromLatin1(kManifestPath), manifest);
         for (const auto &session : sessions)
             writer.addFile(session.first, session.second);
         writer.addFile(QString::fromLatin1(kIndexPath), index);
+
+        bool ok = true;
+        QString write_error = QStringLiteral("导出失败：写入 ZIP 文件出错");
         for (const ImageJob &job : images) {
             QFile file(job.source);
-            if (!file.open(QIODevice::ReadOnly))
-                return fail(error, QStringLiteral("导出失败：无法读取图片原件 %1").arg(job.source));
+            if (!file.open(QIODevice::ReadOnly)) {
+                write_error = QStringLiteral("导出失败：无法读取图片原件 %1").arg(job.source);
+                ok = false;
+                break;
+            }
             writer.addFile(job.entry, &file);
+            if (writer.status() != QZipWriter::NoError) {
+                ok = false;
+                break;
+            }
         }
+        // 先关闭 ZIP 写入器并确认状态与底层文件设备均无错误，退出作用域析构后才提交
         writer.close();
-        if (writer.status() != QZipWriter::NoError)
-            return fail(error, QStringLiteral("导出失败：写入 ZIP 文件出错"));
+        if (!ok || writer.status() != QZipWriter::NoError
+            || save_file.error() != QFileDevice::NoError) {
+            save_file.cancelWriting();
+            return fail(error, write_error);
+        }
+    }
+
+    if (!save_file.commit()) {
+        save_file.cancelWriting();
+        return fail(error, QStringLiteral("导出失败：无法写入 %1").arg(zipPath));
     }
     return true;
 }
 
 /**
- * @brief       校验归档条目的大小与 CRC，并读取内容
+ * @brief       校验归档条目声明的大小上限与 CRC，并读取内容（分配内存前先拦截超大条目）
  *
  * @param[in]   {reader} const QZipReader& ZIP 读取器
  * @param[in]   {files} const QHash<QString, QZipReader::FileInfo>& 条目信息
  * @param[in]   {path} const QString& 条目名
+ * @param[in]   {max_size} qint64 允许解压的最大字节数
  * @param[out]  {data} QByteArray* 内容输出
- * @return      条目完整且校验通过时为 true
- * @doxygen_sig_fp b9603cc0661191bb
+ * @return      大小未超限、条目完整且校验通过时为 true
+ * @doxygen_sig_fp 6620d6fc4a64fb1e
  */
 bool read_entry(const QZipReader &reader, const QHash<QString, QZipReader::FileInfo> &files, const QString &path,
-                QByteArray *data)
+                qint64 max_size, QByteArray *data)
 {
     const auto it = files.constFind(path);
-    if (it == files.constEnd())
+    if (it == files.constEnd() || it->isDir)
         return false;
-    *data = reader.fileData(path);
-    return data->size() == it->size && crc32_of(*data) == it->crc;
+    if (it->size < 0 || it->size > max_size)
+        return false;
+    QByteArray content = reader.fileData(path);
+    if (content.size() != it->size || crc32_of(content) != it->crc)
+        return false;
+    *data = content;
+    return true;
 }
 
 /**
@@ -746,7 +804,7 @@ bool read_json_entry(const QZipReader &reader, const QHash<QString, QZipReader::
                      const QString &path, QJsonDocument *doc, QString *error)
 {
     QByteArray data;
-    if (!read_entry(reader, files, path, &data))
+    if (!read_entry(reader, files, path, kMaxJsonEntrySize, &data))
         return fail(error, kErrIncomplete);
     QJsonParseError parse_error;
     *doc = QJsonDocument::fromJson(data, &parse_error);
@@ -1072,7 +1130,7 @@ bool session_from_archive(const QJsonObject &obj, const QSet<QString> &entries, 
                           QMap<QString, QString> *images, Session *session, QString *error)
 {
     const QString id = obj.value(QStringLiteral("id")).toString();
-    if (!is_safe_segment(id))
+    if (!is_safe_segment(id) || !SessionStore::check_safe_id(id))
         return fail(error, kErrIncomplete);
     bool created_ok = false;
     bool updated_ok = false;
@@ -1119,17 +1177,19 @@ bool write_image(const QZipReader &reader, const QHash<QString, QZipReader::File
                  const QString &path, QString *error)
 {
     QByteArray data;
-    if (!read_entry(reader, files, entry, &data))
+    if (!read_entry(reader, files, entry, kMaxImageEntrySize, &data))
         return fail(error, kErrInvalidFiles);
-    QDir().mkpath(QFileInfo(path).absolutePath());
+    if (!QDir().mkpath(QFileInfo(path).absolutePath()))
+        return fail(error, QStringLiteral("导入失败：无法创建附件目录 %1").arg(QFileInfo(path).absolutePath()));
     QFile file(path);
-    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size())
+    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.flush())
         return fail(error, QStringLiteral("导入失败：无法写入附件 %1").arg(path));
+    file.close();
     return true;
 }
 
 /**
- * @brief       用归档内容替换本地会话与附件：先把已存在的旧目录改名备份（不存在则直接新建），全部写入成功后再删除备份，失败时回滚
+ * @brief       用归档内容替换本地会话与附件：先写入同级暂存目录，全部成功后再备份旧目录并切换，中途失败自动回滚
  *
  * @param[in]   {store} const SessionStore& 会话存储
  * @param[in]   {attachmentsDir} const QString& 附件目录
@@ -1145,48 +1205,108 @@ bool replace_local_data(const SessionStore &store, const QString &attachmentsDir
                         const QHash<QString, QZipReader::FileInfo> &files, const QVector<Session> &sessions,
                         const QMap<QString, QString> &images, QString *error)
 {
-    const QString sessions_dir = store.sessions_dir();
+    const QString sessions_dir = QDir::cleanPath(store.sessions_dir());
     const QString clean_attachments = QDir::cleanPath(attachmentsDir);
     const QString token = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    // 暂存目录与正式目录同父目录、同卷，保证后续 rename 原子生效；中断恢复可识别 .new- 与 .bak- 后缀
+    const QString sessions_staging = sessions_dir + QStringLiteral(".new-") + token;
+    const QString attachments_staging = clean_attachments + QStringLiteral(".new-") + token;
     const QString sessions_backup = sessions_dir + QStringLiteral(".bak-") + token;
     const QString attachments_backup = clean_attachments + QStringLiteral(".bak-") + token;
 
-    // 首次使用或迁移后目录可能尚未创建，此时没有旧数据可备份，直接新建即可
     QDir dir;
-    const bool sessions_existed = QFileInfo::exists(sessions_dir);
-    if (sessions_existed && !dir.rename(sessions_dir, sessions_backup))
-        return fail(error, QStringLiteral("导入失败：无法替换本地会话数据"));
-    const bool attachments_existed = QFileInfo::exists(clean_attachments);
-    if (attachments_existed && !dir.rename(clean_attachments, attachments_backup)) {
-        if (sessions_existed)
-            dir.rename(sessions_backup, sessions_dir);
-        return fail(error, QStringLiteral("导入失败：无法替换本地附件数据"));
+    const QString sessions_parent = QFileInfo(sessions_dir).absolutePath();
+    const QString attachments_parent = QFileInfo(clean_attachments).absolutePath();
+    if (!dir.mkpath(sessions_parent) || !dir.mkpath(attachments_parent))
+        return fail(error, QStringLiteral("导入失败：无法创建数据目录"));
+
+    // 第一阶段：全部新数据写入暂存区，此阶段失败不会触碰任何原目录
+    if (!dir.mkpath(sessions_staging) || !dir.mkpath(attachments_staging)) {
+        QDir(sessions_staging).removeRecursively();
+        QDir(attachments_staging).removeRecursively();
+        return fail(error, QStringLiteral("导入失败：无法创建暂存目录"));
     }
-    dir.mkpath(sessions_dir);
-    dir.mkpath(clean_attachments);
 
     QString write_error;
     bool ok = true;
     for (const Session &session : sessions) {
-        if (!store.save_session(session, &write_error)) {
+        if (!store.save_session_to_dir(sessions_staging, session, &write_error)) {
             ok = false;
             break;
         }
     }
     for (auto it = images.constBegin(); ok && it != images.constEnd(); ++it) {
-        if (!write_image(reader, files, it.value(), it.key(), &write_error))
+        // 将最终 localPath 映射为暂存附件目录内的相对路径，避免提前写入正式附件目录
+        const QString rel = QDir(clean_attachments).relativeFilePath(it.key());
+        if (rel.startsWith(QStringLiteral("..")) || QDir::isAbsolutePath(rel)) {
+            write_error = kErrInvalidFiles;
+            ok = false;
+            break;
+        }
+        const QString staged_path = QDir(attachments_staging).filePath(rel);
+        if (!write_image(reader, files, it.value(), staged_path, &write_error))
             ok = false;
     }
-
     if (!ok) {
-        QDir(sessions_dir).removeRecursively();
-        QDir(clean_attachments).removeRecursively();
-        if (sessions_existed)
-            dir.rename(sessions_backup, sessions_dir);
-        if (attachments_existed)
-            dir.rename(attachments_backup, clean_attachments);
+        QDir(sessions_staging).removeRecursively();
+        QDir(attachments_staging).removeRecursively();
         return fail(error, write_error.isEmpty() ? kErrIncomplete : write_error);
     }
+
+    // 第二阶段：把旧目录改名备份，再把暂存目录改名到正式位置
+    const bool sessions_existed = QFileInfo::exists(sessions_dir);
+    if (sessions_existed && !dir.rename(sessions_dir, sessions_backup)) {
+        QDir(sessions_staging).removeRecursively();
+        QDir(attachments_staging).removeRecursively();
+        return fail(error, QStringLiteral("导入失败：无法替换本地会话数据"));
+    }
+
+    const bool attachments_existed = QFileInfo::exists(clean_attachments);
+    if (attachments_existed && !dir.rename(clean_attachments, attachments_backup)) {
+        bool rollback_ok = true;
+        if (sessions_existed)
+            rollback_ok = dir.rename(sessions_backup, sessions_dir);
+        QDir(sessions_staging).removeRecursively();
+        QDir(attachments_staging).removeRecursively();
+        QString msg = QStringLiteral("导入失败：无法替换本地附件数据");
+        if (!rollback_ok)
+            msg += QStringLiteral("；自动回滚失败，请手动从备份目录恢复：") + sessions_backup;
+        return fail(error, msg);
+    }
+
+    if (!dir.rename(sessions_staging, sessions_dir)) {
+        bool rollback_ok = true;
+        if (attachments_existed && !dir.rename(attachments_backup, clean_attachments))
+            rollback_ok = false;
+        if (sessions_existed && !dir.rename(sessions_backup, sessions_dir))
+            rollback_ok = false;
+        QDir(sessions_staging).removeRecursively();
+        QDir(attachments_staging).removeRecursively();
+        QString msg = QStringLiteral("导入失败：无法写入会话目录");
+        if (!rollback_ok)
+            msg += QStringLiteral("；自动回滚失败，请手动检查备份目录 ") + sessions_backup
+                   + QStringLiteral(" 与 ") + attachments_backup;
+        return fail(error, msg);
+    }
+
+    if (!dir.rename(attachments_staging, clean_attachments)) {
+        // 会话目录已切换成功，先移除刚放入的新会话目录再把两个备份改名回去
+        QDir(sessions_dir).removeRecursively();
+        bool rollback_ok = true;
+        if (sessions_existed && !dir.rename(sessions_backup, sessions_dir))
+            rollback_ok = false;
+        if (attachments_existed && !dir.rename(attachments_backup, clean_attachments))
+            rollback_ok = false;
+        QDir(sessions_staging).removeRecursively();
+        QDir(attachments_staging).removeRecursively();
+        QString msg = QStringLiteral("导入失败：无法写入附件目录");
+        if (!rollback_ok)
+            msg += QStringLiteral("；自动回滚失败，请手动从备份目录恢复：") + sessions_backup
+                   + QStringLiteral(" 与 ") + attachments_backup;
+        return fail(error, msg);
+    }
+
+    // 全部切换成功：清理旧备份；清理失败不影响导入结果，原目录已存在时恢复逻辑也不会误用残留备份
     QDir(sessions_backup).removeRecursively();
     QDir(attachments_backup).removeRecursively();
     return true;
@@ -1220,11 +1340,8 @@ bool HistoryArchive::export_to_file(const SessionStore &store, const QString &zi
         index.append(index_entry_of(data));
     }
     const QByteArray index_bytes = QJsonDocument(index).toJson(QJsonDocument::Compact);
-    if (!write_zip(zipPath, sessions, index_bytes, images, error)) {
-        QFile::remove(zipPath);
-        return false;
-    }
-    return true;
+    // write_zip 内部使用 QSaveFile 原子提交，失败时原目标文件保持原样，此处绝不可删除目标文件
+    return write_zip(zipPath, sessions, index_bytes, images, error);
 }
 
 /**
@@ -1286,8 +1403,9 @@ bool HistoryArchive::import_from_file(const SessionStore &store, const QString &
         QJsonDocument doc;
         if (!read_json_entry(reader, files, it.key(), &doc, error))
             return false;
-        if (!doc.isObject() || doc.object().value(QStringLiteral("id")).toString() != id ||
-            session_objects.contains(id))
+        if (!SessionStore::check_safe_id(id) || !is_safe_segment(id)
+            || !doc.isObject() || doc.object().value(QStringLiteral("id")).toString() != id
+            || session_objects.contains(id))
             return fail(error, kErrIncomplete);
         session_objects.insert(id, doc.object());
     }
@@ -1324,6 +1442,23 @@ bool HistoryArchive::import_from_file(const SessionStore &store, const QString &
         if (!session_from_archive(session_objects.value(id), entries, attachmentsDir, &images, &session, error))
             return false;
         sessions.append(session);
+    }
+
+    // 未被引用的条目不会被写出（replace_local_data 只遍历 images 映射），自然也不会解压入内存，直接跳过；
+    // 与 chat-demo importArchive.ts 的 skipEntry 行为一致，兼容官方导出中非当前分支或未引用原件。
+    QSet<QString> referenced_images;
+    for (auto it = images.constBegin(); it != images.constEnd(); ++it)
+        referenced_images.insert(it.value());
+
+    qint64 total_image_bytes = 0;
+    for (auto it = files.constBegin(); it != files.constEnd(); ++it) {
+        if (!referenced_images.contains(it.key()))
+            continue;
+        if (it.value().size < 0 || it.value().size > kMaxImageEntrySize)
+            return fail(error, kErrInvalidFiles);
+        total_image_bytes += it.value().size;
+        if (total_image_bytes > kMaxTotalImageBytes)
+            return fail(error, kErrInvalidFiles);
     }
 
     if (!replace_local_data(store, attachmentsDir, reader, files, sessions, images, error))

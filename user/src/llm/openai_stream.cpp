@@ -109,15 +109,11 @@ QVector<SseParser::Event> OpenAiStreamConverter::convert(const SseParser::Event 
     const QString payload = event.data.trimmed();
     if (payload == QLatin1String("[DONE]")) {
         close_block(&out);
-        if (!m_stop_sent) {
-            QJsonObject delta;
-            delta.insert(QStringLiteral("stop_reason"), QStringLiteral("end_turn"));
-            QJsonObject o;
-            o.insert(QStringLiteral("type"), QStringLiteral("message_delta"));
-            o.insert(QStringLiteral("delta"), delta);
-            out.append(make_event(QStringLiteral("message_delta"), o));
+        // 只有收到真实 finish_reason 才发 message_stop；无 finish_reason 的 [DONE] 属于异常断流，交由适配器报 StreamClosed
+        if (m_stop_sent) {
+            out.append(make_event(QStringLiteral("message_stop"),
+                                  QJsonObject{{QStringLiteral("type"), QStringLiteral("message_stop")}}));
         }
-        out.append(make_event(QStringLiteral("message_stop"), QJsonObject{{QStringLiteral("type"), QStringLiteral("message_stop")}}));
         m_stopped = true;
         return out;
     }
@@ -160,6 +156,17 @@ QVector<SseParser::Event> OpenAiStreamConverter::convert(const SseParser::Event 
         return out;
     const QJsonObject choice = choices.first().toObject();
     const QJsonObject delta = choice.value(QStringLiteral("delta")).toObject();
+
+    // 本工程 OpenAI 请求不声明工具，转换器也不支持 tool_use：明确报错而非静默丢弃
+    const QJsonValue tool_calls = delta.value(QStringLiteral("tool_calls"));
+    if (tool_calls.isArray() && !tool_calls.toArray().isEmpty()) {
+        SseParser::Event err;
+        err.type = QStringLiteral("error");
+        err.data = QStringLiteral("{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"OpenAI 兼容协议暂不支持工具调用返回\"}}");
+        m_stopped = true;
+        out.append(err);
+        return out;
+    }
 
     // 思考内容：reasoning_content 为 DeepSeek 与多数兼容服务的约定字段
     const QString reasoning = delta.value(QStringLiteral("reasoning_content")).toString();
@@ -216,6 +223,29 @@ void OpenAiStreamConverter::reset()
     m_next_index = 0;
     m_open_index = -1;
     m_open_kind.clear();
+}
+
+/**
+ * @brief       流 EOF 兜底补发结束事件
+ *
+ * 若已收到 finish_reason 但未收到 [DONE]，补发 message_stop；
+ * 若从未收到 finish_reason，只关闭未闭合内容块，不伪造 message_stop。
+ *
+ * @return      兜底产生的 Messages 风格事件
+ * @doxygen_sig_fp bec1446a193b2084
+ */
+QVector<SseParser::Event> OpenAiStreamConverter::finish()
+{
+    QVector<SseParser::Event> out;
+    if (m_stopped)
+        return out;
+    close_block(&out);
+    if (m_stop_sent) {
+        out.append(make_event(QStringLiteral("message_stop"),
+                              QJsonObject{{QStringLiteral("type"), QStringLiteral("message_stop")}}));
+        m_stopped = true;
+    }
+    return out;
 }
 
 /**

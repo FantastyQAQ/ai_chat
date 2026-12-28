@@ -81,6 +81,13 @@ private slots:
      * @doxygen_sig_fp de5e78c6e3cfd7a0
      */
     void event_type_reset_after_dispatch();
+    /**
+     * @brief       测试末尾单独 CR 空行在 finish 时补派发
+     *
+     * @return      none
+     * @doxygen_sig_fp a3ddb6d0050aecd8
+     */
+    void trailing_cr_blank_line_dispatches_at_finish();
 };
 
 /**
@@ -222,6 +229,32 @@ void SseParserTest::event_type_reset_after_dispatch()
     QCOMPARE(events.size(), 2);
     QCOMPARE(events[0].type, QStringLiteral("custom"));
     QCOMPARE(events[1].type, QStringLiteral("message"));
+}
+
+/**
+ * @brief       测试末尾单独 CR 构成空行时 finish 补派发最后一帧
+ *
+ * @return      none
+ * @doxygen_sig_fp 46efba1a6ee67566
+ */
+void SseParserTest::trailing_cr_blank_line_dispatches_at_finish()
+{
+    SseParser p;
+    const auto initial = p.feed("event: message_stop\ndata: {\"type\":\"message_stop\"}\r\n\r");
+    QVERIFY(initial.isEmpty());
+    QVERIFY(p.has_pending()); // 末尾单独 \r 仍按待定 CRLF 留在缓冲中
+
+    const auto tail = p.finish();
+    QCOMPARE(tail.size(), 1);
+    QCOMPARE(tail.first().type, QStringLiteral("message_stop"));
+    QCOMPARE(tail.first().data, QStringLiteral("{\"type\":\"message_stop\"}"));
+    QVERIFY(!p.has_pending());
+
+    // data: incomplete\r 末尾的 \r 只结束 data 行，尚未形成空行，finish 时应丢弃
+    SseParser p2;
+    QVERIFY(p2.feed("data: incomplete\r").isEmpty());
+    QVERIFY(p2.finish().isEmpty());
+    QVERIFY(!p2.has_pending());
 }
 
 /**

@@ -92,6 +92,14 @@ public:
      */
     static QString latest_reminder_text(const QDate &date = QDate::currentDate());
     /**
+     * @brief       判断 DeepSeek 模型是否支持服务端工具、标题与 latest_reminder 扩展
+     *
+     * @param[in]   {model} const QString& 模型 ID（空串按默认模型处理）
+     * @return      支持返回 true，否则 false
+     * @doxygen_sig_fp bae58eec4a6f245a
+     */
+    static bool supports_deepseek_extensions(const QString &model);
+    /**
      * @brief       构建 /messages 请求体 JSON
      *
      * @param[in]   {request} const llm::ChatRequest& 请求参数
@@ -124,6 +132,15 @@ public:
      * @doxygen_sig_fp d5def0492b62f8a5
      */
     static QJsonArray build_plain_messages(const QVector<llm::Message> &history, const llm::Message &current);
+    /**
+     * @brief       构建不支持 DeepSeek 扩展的模型（如 deepseek-v4-pro）的消息数组：保留 document 文件块，不回传图片、工具与思考
+     *
+     * @param[in]   {history} const QVector<llm::Message>& 历史消息
+     * @param[in]   {current} const llm::Message& 本轮用户消息
+     * @return      消息数组
+     * @doxygen_sig_fp 203982718461cf63
+     */
+    static QJsonArray build_basic_messages(const QVector<llm::Message> &history, const llm::Message &current);
     /**
      * @brief       构建请求 messages 数组
      *
@@ -251,6 +268,34 @@ private:
      */
     void process_sse_bytes(const QByteArray &data);
     /**
+     * @brief       正常 EOF 时补派发残留 SSE 事件并兜底结束 OpenAI 流
+     *
+     * @return      none
+     * @doxygen_sig_fp 498dfc2f7e1420b9
+     */
+    void flush_eof_events();
+    /**
+     * @brief       资源释放后按中止原因、状态码与翻译结果发出终态信号
+     *
+     * @param[in]   {abort_reason} AbortReason 中止原因
+     * @param[in]   {status} int HTTP 状态码
+     * @param[in]   {nerr} QNetworkReply::NetworkError 网络错误码
+     * @param[in]   {net_error_text} const QString& 网络错误文本
+     * @param[in]   {req_id} const QString& 请求 ID
+     * @return      none
+     * @doxygen_sig_fp 428f2010adc5dc1e
+     */
+    void handle_eof_result(AbortReason abort_reason, int status, QNetworkReply::NetworkError nerr,
+                           const QString &net_error_text, const QString &req_id);
+    /**
+     * @brief       转换并分发一批原始 SSE 事件
+     *
+     * @param[in]   {events} const QVector<SseParser::Event>& 原始 SSE 事件列表
+     * @return      none
+     * @doxygen_sig_fp b3aec1ecf908473d
+     */
+    void process_raw_events(const QVector<SseParser::Event> &events);
+    /**
      * @brief       处理一条 SSE 事件并分发外部信号
      *
      * @param[in]   {event} const SseParser::Event& 事件对象
@@ -258,6 +303,13 @@ private:
      * @doxygen_sig_fp 6be454bec46de061
      */
     void handle_event(const SseParser::Event &event);
+    /**
+     * @brief       收到 message_stop 后幂等成功收尾
+     *
+     * @return      none
+     * @doxygen_sig_fp 098c6b5fece67248
+     */
+    void finish_success();
     /**
      * @brief       对请求失败进行分类与重试
      *

@@ -56,6 +56,7 @@ void RetryPolicyTest::retryable_codes()
     QVERIFY(llm::is_retryable_code(LlmErrorCode::Timeout));
     QVERIFY(llm::is_retryable_code(LlmErrorCode::Transport));
     QVERIFY(llm::is_retryable_code(LlmErrorCode::StreamClosed));
+    QVERIFY(llm::is_retryable_code(LlmErrorCode::EmptyResponse));
     QVERIFY(!llm::is_retryable_code(LlmErrorCode::Auth));
     QVERIFY(!llm::is_retryable_code(LlmErrorCode::Quota));
     QVERIFY(!llm::is_retryable_code(LlmErrorCode::InvalidRequest));

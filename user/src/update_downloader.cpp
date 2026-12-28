@@ -180,6 +180,12 @@ void UpdateDownloader::attach_reply(QNetworkReply *reply)
         const QByteArray chunk = reply->readAll();
         if (chunk.isEmpty())
             return;
+        // 超限提前中止：服务器异常返回超大数据时不继续写盘，避免撑爆磁盘
+        if (m_expectedSize > 0 && m_file->size() + chunk.size() > m_expectedSize) {
+            reply->setProperty("sizeExceeded", true);
+            reply->abort();
+            return;
+        }
         if (m_file->write(chunk) != chunk.size()) {
             // 磁盘满或介质被拔出：直接放弃，由 finish 删除残缺文件
             reply->setProperty("writeFailed", true);
@@ -196,6 +202,7 @@ void UpdateDownloader::attach_reply(QNetworkReply *reply)
         const bool canceled = reply->property("canceledByUser").toBool();
         const bool stalled = reply->property("stalled").toBool();
         const bool writeFailed = reply->property("writeFailed").toBool();
+        const bool sizeExceeded = reply->property("sizeExceeded").toBool();
         const QNetworkReply::NetworkError netError = reply->error();
         const qint64 received = m_file ? m_file->size() : 0;
 
@@ -212,6 +219,13 @@ void UpdateDownloader::attach_reply(QNetworkReply *reply)
         }
         if (writeFailed) {
             finish(false, QStringLiteral("写入临时文件失败（磁盘空间不足或无权限）"), true);
+            return;
+        }
+        if (sizeExceeded) {
+            // 必须放在 netError 判断之前：abort() 会让 reply 产生 OperationCanceledError
+            finish(false, QStringLiteral("下载数据超过清单声明的大小（期望 %1 字节），已中止")
+                               .arg(m_expectedSize),
+                   true);
             return;
         }
         if (netError != QNetworkReply::NoError) {

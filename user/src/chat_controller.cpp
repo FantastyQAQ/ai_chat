@@ -18,7 +18,10 @@
 #include "app_info.h"
 
 #include <QDate>
+#include <QDir>
+#include <QFileInfo>
 #include <QRegularExpression>
+#include <QSet>
 #include <QTimer>
 #include <QUuid>
 
@@ -54,6 +57,19 @@ void normalize_loaded_session(Session &session)
                 a.uploadState = a.serverId.isEmpty() ? QStringLiteral("pending") : QStringLiteral("uploaded");
         }
     }
+}
+
+/**
+ * @brief       判断字符串是否可安全作为附件目录名（无分隔符与 ..）
+ * @param[in]   {name} const QString& 目录名
+ * @return      是否安全
+ * @doxygen_sig_fp 3818a271ee5511ee
+ */
+bool is_safe_dir_name(const QString &name)
+{
+    return !name.isEmpty() && name != QLatin1String(".") && name != QLatin1String("..")
+           && !name.contains(QLatin1String("..")) && !name.contains(QLatin1Char('/'))
+           && !name.contains(QLatin1Char('\\'));
 }
 
 } // namespace
@@ -108,6 +124,8 @@ ChatController::~ChatController()
  */
 void ChatController::load_initial()
 {
+    // 启动加载前先恢复可能因上次导入中断而遗留的孤儿备份目录
+    m_store->recover_interrupted_backups();
     QVector<SessionMeta> metas = m_store->list_sessions();
     QString want = m_settings->last_session_id();
     if (!want.isEmpty()) {
@@ -204,8 +222,22 @@ void ChatController::delete_sessions(const QStringList &ids)
         emit status_message(QStringLiteral("请先停止当前生成"));
         return;
     }
-    for (const QString &id : ids)
+    for (const QString &id : ids) {
+        if (!SessionStore::check_safe_id(id))
+            continue;
+        Session target;
+        bool loaded = false;
+        if (id == m_session.id) {
+            target = m_session;
+            loaded = true;
+        } else {
+            loaded = m_store->load_session(id, &target);
+        }
+        // 删除会话前先清理其引用的本地附件目录与远端文件，再删除会话 JSON
+        if (loaded)
+            cleanup_session_attachments(target);
         m_store->delete_session(id);
+    }
     if (ids.contains(m_session.id)) {
         const QVector<SessionMeta> metas = m_store->list_sessions();
         if (!metas.isEmpty()) {
@@ -360,6 +392,15 @@ void ChatController::send_message(const QString &text, const QVector<llm::Messag
         emit error_status(QStringLiteral("当前模型暂不支持附件，请移除附件或切换到 DeepSeek 账号。"));
         return;
     }
+    // deepseek-v4-pro 官方元数据标明输入模态只有 text，图片附件无法识别，提前拦截避免无效上传
+    if (!attachments.isEmpty() && !DeepSeekAdapter::supports_deepseek_extensions(m_settings->selected_model())) {
+        for (const auto &a : attachments) {
+            if (a.isImage) {
+                emit error_status(QStringLiteral("当前模型不支持图片附件，请切换 deepseek-flash 或移除图片。"));
+                return;
+            }
+        }
+    }
 
     llm::Message user;
     user.id = new_message_id();
@@ -367,12 +408,14 @@ void ChatController::send_message(const QString &text, const QVector<llm::Messag
     user.text = text;
     user.attachments = attachments;
     user.createdAt = QDateTime::currentDateTime().toString(Qt::ISODateWithMs);
+    user.latestReminder = DeepSeekAdapter::latest_reminder_text(QDate::currentDate());
 
     llm::Message assistant;
     assistant.id = new_message_id();
     assistant.role = QStringLiteral("assistant");
     assistant.status = QStringLiteral("streaming");
     assistant.createdAt = QDateTime::currentDateTime().toString(Qt::ISODateWithMs);
+    assistant.latestReminder = user.latestReminder;
 
     m_session.messages.append(user);
     const int user_index = m_session.messages.size() - 1;
@@ -443,8 +486,93 @@ void ChatController::resend_last_user(bool thinking, bool search)
     if (user_index < 0)
         return;
 
+    resend_user_round(user_index, thinking, search);
+}
+
+/**
+ * @brief       按消息下标重试指定轮次（仅允许最后一轮）
+ * @param[in]   {message_index} int 助手消息下标（兼容用户消息下标）
+ * @return      none
+ * @doxygen_sig_fp 1c43059f3cf5af43
+ */
+void ChatController::retry_message(int message_index)
+{
+    if (m_streaming) {
+        emit status_message(QStringLiteral("正在生成中，请先停止"));
+        return;
+    }
+    if (!check_provider_ready())
+        return;
+
+    const int user_index = resolve_retry_user_index(message_index);
+    if (user_index < 0) {
+        emit status_message(QStringLiteral("没有可重试的消息"));
+        return;
+    }
+    // 防误伤安全门：非最后一轮直接拒绝，绝不修改其它轮消息
+    if (!check_last_round(user_index)) {
+        emit status_message(QStringLiteral("只能重试最后一轮提问，避免覆盖后续对话"));
+        return;
+    }
+    resend_user_round(user_index, m_round_thinking, m_round_search);
+}
+
+/**
+ * @brief       解析重试入口的消息下标为对应的用户消息下标
+ * @param[in]   {message_index} int 消息下标
+ * @return      用户消息下标，不合法时返回 -1
+ * @doxygen_sig_fp 25606c61a87e72d4
+ */
+int ChatController::resolve_retry_user_index(int message_index) const
+{
+    const int count = m_session.messages.size();
+    if (message_index < 0 || message_index >= count)
+        return -1;
+    const QString role = m_session.messages.at(message_index).role;
+    if (role == QLatin1String("assistant")) {
+        const int prev = message_index - 1;
+        if (prev >= 0 && m_session.messages.at(prev).role == QLatin1String("user"))
+            return prev;
+        return -1;
+    }
+    if (role == QLatin1String("user"))
+        return message_index;
+    return -1;
+}
+
+/**
+ * @brief       判断指定用户消息是否属于当前最后一轮
+ * @param[in]   {user_index} int 用户消息下标
+ * @return      是最后一轮返回 true
+ * @doxygen_sig_fp 5d1261e42953758a
+ */
+bool ChatController::check_last_round(int user_index) const
+{
+    const int count = m_session.messages.size();
+    if (user_index < 0 || user_index >= count)
+        return false;
+    if (m_session.messages.at(user_index).role != QLatin1String("user"))
+        return false;
+    // 允许 user 本身就是最后一条消息（尚无回复），或其后紧跟的 assistant 是最后一条消息
+    if (user_index == count - 1)
+        return true;
+    return user_index + 1 == count - 1
+           && m_session.messages.at(user_index + 1).role == QLatin1String("assistant");
+}
+
+/**
+ * @brief       重置指定轮次的助手占位并使用给定开关重新发起该轮请求
+ * @param[in]   {user_index} int 用户消息下标
+ * @param[in]   {thinking} bool 是否开启深度思考
+ * @param[in]   {search} bool 是否开启联网搜索
+ * @return      none
+ * @doxygen_sig_fp 0de53626b97c9b92
+ */
+void ChatController::resend_user_round(int user_index, bool thinking, bool search)
+{
     // 重置/创建助手占位
-    int assistant_index = user_index + 1;
+    const int assistant_index = user_index + 1;
+    const QString reminder = DeepSeekAdapter::latest_reminder_text(QDate::currentDate());
     if (assistant_index < m_session.messages.size()
         && m_session.messages.at(assistant_index).role == QLatin1String("assistant")) {
         llm::Message &a = m_session.messages[assistant_index];
@@ -455,12 +583,14 @@ void ChatController::resend_last_user(bool thinking, bool search)
         a.errorMessage.clear();
         a.errorRetryable = false;
         a.usage = llm::Usage();
+        a.latestReminder = reminder;
     } else {
         llm::Message assistant;
         assistant.id = new_message_id();
         assistant.role = QStringLiteral("assistant");
         assistant.status = QStringLiteral("streaming");
         assistant.createdAt = QDateTime::currentDateTime().toString(Qt::ISODateWithMs);
+        assistant.latestReminder = reminder;
         m_session.messages.insert(assistant_index, assistant);
         emit message_added(assistant_index);
     }
@@ -500,31 +630,47 @@ void ChatController::start_round(int user_index, bool allow_delay)
     set_streaming(true);
     emit message_updated(m_current_assistant_index);
 
-    // 附件上传只属于 DeepSeek 协议；没有本地原件的附件无法补传，只展示文件名
-    const auto attachments = m_session.messages.at(user_index).attachments;
-    int missing = 0;
-    for (const auto &a : attachments) {
-        if (a.serverId.trimmed().isEmpty() && !a.localPath.isEmpty())
-            ++missing;
+    // 附件上传只属于 DeepSeek 协议；历史轮被重置 serverId 的附件同样需要在本次请求前补齐，
+    // 因此扫描 0..user_index 内所有 serverId 为空且本地原件存在的附件，按附件 ID 去重
+    struct PendingUpload {
+        int msg_index;
+        QString msg_id;
+        llm::MessageAttachment att;
+    };
+    QVector<PendingUpload> pending;
+    QSet<QString> seen_ids;
+    for (int i = 0; i <= user_index; ++i) {
+        const llm::Message &m = m_session.messages.at(i);
+        for (const auto &a : m.attachments) {
+            if (!a.serverId.trimmed().isEmpty() || a.localPath.isEmpty())
+                continue;
+            if (!a.id.isEmpty() && seen_ids.contains(a.id))
+                continue;
+            seen_ids.insert(a.id);
+            pending.append({i, m.id, a});
+        }
     }
-    if (missing == 0 || !is_deepseek_selected()) {
+    if (pending.isEmpty() || !is_deepseek_selected()) {
         after_uploads_ready(user_index);
         return;
     }
 
     m_waiting_uploads = true;
-    m_upload_remaining = missing;
+    m_upload_remaining = pending.size();
+    const QString session_id = m_session.id;
     if (m_attachments) {
-        for (const auto &a : attachments) {
-            if (!a.serverId.trimmed().isEmpty() || a.localPath.isEmpty())
-                continue;
+        for (const PendingUpload &item : pending) {
+            const int msg_index = item.msg_index;
+            const QString msg_id = item.msg_id;
+            const QString aid = item.att.id;
             m_attachments->upload_attachment(
-                a, [this, user_index, aid = a.id](bool ok, const llm::MessageAttachment &updated,
-                                                  const QString &err) {
-                    on_upload_phase_done(user_index, aid, ok, updated, err);
+                item.att, [this, session_id, msg_index, msg_id, aid](bool ok, const llm::MessageAttachment &updated,
+                                                                    const QString &err) {
+                    on_upload_phase_done(session_id, msg_index, msg_id, aid, ok, updated, err);
                 });
         }
     } else {
+        m_waiting_uploads = false;
         fail_round_without_adapter(QStringLiteral("附件管理器不可用"), QStringLiteral("FILE_ERROR"));
     }
     Q_UNUSED(allow_delay);
@@ -576,29 +722,38 @@ void ChatController::on_round_delay_timeout()
  * @param[in]   {updated} const llm::MessageAttachment& 更新后的附件
  * @param[in]   {error} const QString& 错误信息
  * @return      none
- * @doxygen_sig_fp 78f4e995f09a6203
+ * @doxygen_sig_fp fb18d05bbdb8f1b0
+ * @param[in]   {session_id} const QString& 发起上传时的会话 ID
+ * @param[in]   {msg_index} int 附件所属消息下标
+ * @param[in]   {message_id} const QString& 附件所属消息 ID
  */
-void ChatController::on_upload_phase_done(int user_index, const QString &attachment_id, bool ok,
+void ChatController::on_upload_phase_done(const QString &session_id, int msg_index, const QString &message_id,
+                                          const QString &attachment_id, bool ok,
                                           const llm::MessageAttachment &updated, const QString &error)
 {
-    if (user_index < 0 || user_index >= m_session.messages.size())
+    // 已结束等待（例如停止或超时后已批量取消）、或用户已切换会话时，迟到回调直接忽略，不写会话数据
+    if (!m_waiting_uploads || session_id != m_session.id)
         return;
-    auto &atts = m_session.messages[user_index].attachments;
-    for (auto &a : atts) {
-        if (a.id == attachment_id) {
-            a.serverId = updated.serverId;
-            a.uploadState = ok ? QStringLiteral("uploaded") : QStringLiteral("failed");
-            a.uploadError = error;
-            break;
+
+    // 校验消息下标与消息 ID 一致后，把上传结果写回所属消息（可能是历史轮），而非一律写当前轮
+    const bool msg_valid = msg_index >= 0 && msg_index < m_session.messages.size()
+                           && m_session.messages.at(msg_index).id == message_id;
+    if (msg_valid) {
+        auto &atts = m_session.messages[msg_index].attachments;
+        for (auto &a : atts) {
+            if (a.id == attachment_id) {
+                a.serverId = ok ? updated.serverId : QString();
+                a.uploadState = ok ? QStringLiteral("uploaded") : QStringLiteral("failed");
+                a.uploadError = error;
+                break;
+            }
         }
+        save_current(false);
     }
     if (!ok && m_upload_error.isEmpty()) {
         m_upload_failed = true;
         m_upload_error = error;
     }
-    // 已结束等待（例如停止时已批量取消）后到达的回调直接忽略
-    if (!m_waiting_uploads)
-        return;
     if (m_upload_remaining > 0)
         --m_upload_remaining;
     if (m_upload_remaining > 0)
@@ -625,11 +780,7 @@ void ChatController::on_upload_phase_done(int user_index, const QString &attachm
         emit sessions_changed();
         return;
     }
-    if (m_cancel_requested) {
-        finalize_stopped();
-        return;
-    }
-    after_uploads_ready(user_index);
+    after_uploads_ready(m_current_user_index);
 }
 
 /**
@@ -663,20 +814,25 @@ void ChatController::begin_request_for_round(int user_index)
     req.system = deepseek ? DeepSeekAdapter::default_system_prompt() : QString();
     // 深度思考与联网搜索是 DeepSeek 扩展，其他协议不发送
     req.thinking = deepseek && m_round_thinking;
-    req.searchEnabled = deepseek && m_round_search;
-    req.titleEnabled = deepseek && m_session.title.trimmed().isEmpty() && !m_session.titleLocked;
+    // deepseek-v4-pro 等模型不支持联网工具、自动标题与 latest_reminder，按普通对话组包（实测官方接口约束）
+    const bool deepseek_ext = deepseek && DeepSeekAdapter::supports_deepseek_extensions(req.model);
+    req.searchEnabled = deepseek_ext && m_round_search;
+    req.titleEnabled = deepseek_ext && m_session.title.trimmed().isEmpty() && !m_session.titleLocked;
     req.maxTokens = m_settings->max_tokens();
 
     QVector<llm::Message> history;
     for (int i = 0; i < user_index; ++i)
         history.append(m_session.messages.at(i));
     const llm::Message current = m_session.messages.at(user_index);
-    if (deepseek) {
+    if (deepseek_ext) {
         req.messages = DeepSeekAdapter::build_messages(history, current, QDate::currentDate());
-        req.hasFileBlocks = DeepSeekAdapter::has_file_blocks(req.messages);
+    } else if (deepseek) {
+        // deepseek-v4-pro 不支持工具/标题/reminder/图片，但支持 document 文件块
+        req.messages = DeepSeekAdapter::build_basic_messages(history, current);
     } else {
         req.messages = DeepSeekAdapter::build_plain_messages(history, current);
     }
+    req.hasFileBlocks = DeepSeekAdapter::has_file_blocks(req.messages);
 
     set_streaming(true);
     m_adapter->send_request(req);
@@ -695,12 +851,15 @@ void ChatController::stop_generation()
     m_cancel_requested = true;
     m_round_timer.stop();
     if (m_waiting_uploads) {
-        // 取消仍在等待的上传：每个取消都会回调一次，最后一次回调中完成收尾
+        // 取消仍在等待的上传（覆盖 0..m_upload_user_index 内补传的历史附件）：
+        // 每个取消都会回调一次，最后一次回调中完成收尾
         if (m_attachments && m_upload_user_index >= 0 && m_upload_user_index < m_session.messages.size()) {
-            const auto atts = m_session.messages.at(m_upload_user_index).attachments;
-            for (const auto &a : atts) {
-                if (a.serverId.trimmed().isEmpty() && !a.localPath.isEmpty())
-                    m_attachments->cancel_upload(a.id);
+            for (int i = 0; i <= m_upload_user_index; ++i) {
+                const auto atts = m_session.messages.at(i).attachments;
+                for (const auto &a : atts) {
+                    if (a.serverId.trimmed().isEmpty() && !a.localPath.isEmpty())
+                        m_attachments->cancel_upload(a.id);
+                }
             }
         }
         // 回调未覆盖到的情况兜底收尾，避免界面永久停在生成中
@@ -928,16 +1087,15 @@ void ChatController::finalize_error(const llm::LlmError &error)
  */
 void ChatController::on_failed(const llm::LlmError &error, bool hadOutput)
 {
-    Q_UNUSED(hadOutput);
     if (error.code == llm::LlmErrorCode::Aborted) {
         finalize_stopped();
         return;
     }
-    if (error.code == llm::LlmErrorCode::FileError || error.fileRelated) {
-        if (m_file_retry_count < 2) {
-            handle_file_retry(error);
-            return;
-        }
+    // 仅在尚未产生输出、属于 file_id 失效错误且未超过重传次数上限时才补传重试
+    if (!hadOutput && (error.code == llm::LlmErrorCode::FileError || error.fileRelated)
+        && m_file_retry_count < 2) {
+        handle_file_retry(error);
+        return;
     }
     finalize_error(error);
 }
@@ -958,36 +1116,59 @@ void ChatController::handle_file_retry(const llm::LlmError &error)
     }
     const QStringList mentioned = [&]() {
         QStringList ids;
-        QRegularExpression re(QStringLiteral("file_[A-Za-z0-9_-]+"));
+        auto append_id = [&ids](const QString &id) {
+            if (!ids.contains(id))
+                ids.append(id);
+        };
+        // 优先匹配 DeepSeek 标准 file-api-xxx 形式的服务端文件 ID
+        QRegularExpression re(QStringLiteral("file-api-[A-Za-z0-9_-]+"));
         auto it = re.globalMatch(error.message);
-        while (it.hasNext()) {
-            const QString m = it.next().captured(0);
-            if (!ids.contains(m))
-                ids.append(m);
-        }
-        // 常见错误也会直接给出 "file_id":"file-xxx"
+        while (it.hasNext())
+            append_id(it.next().captured(0));
+        // 兼容通用 file-xxx / file_xxx，但过滤 "invalid file_id" 文案里的字面量 file_id
         QRegularExpression re2(QStringLiteral("file[-_][A-Za-z0-9_-]+"));
         auto it2 = re2.globalMatch(error.message);
         while (it2.hasNext()) {
             const QString m = it2.next().captured(0);
-            if (!ids.contains(m))
-                ids.append(m);
+            if (m.compare(QLatin1String("file_id"), Qt::CaseInsensitive) == 0
+                || m.compare(QLatin1String("file-id"), Qt::CaseInsensitive) == 0)
+                continue;
+            append_id(m);
         }
         return ids;
     }();
 
-    // 失效 ID 可能来自历史轮次（回放时会再次发送），因此扫描到当前轮次为止的全部附件；
-    // 报错未点名任何 ID 时只重置当前轮次的附件，保持原有行为
+    // 失效 ID 可能来自历史轮次（回放时会再次发送），因此扫描 0..m_current_user_index 的 user 消息附件。
+    // 报错点名的 ID 若能匹配到本地现有 serverId，只重置匹配的附件；未点名或一个都没匹配上时，
+    // 重置本次请求范围内（0..m_current_user_index）所有 serverId 非空的附件。
+    QSet<QString> mentioned_set;
+    bool mentioned_matches_local = false;
+    for (int i = 0; i <= m_current_user_index; ++i) {
+        if (m_session.messages.at(i).role != QLatin1String("user"))
+            continue;
+        for (const auto &a : m_session.messages.at(i).attachments) {
+            if (a.serverId.isEmpty())
+                continue;
+            if (mentioned.contains(a.serverId)) {
+                mentioned_set.insert(a.serverId);
+                mentioned_matches_local = true;
+            }
+        }
+    }
+    const bool reset_all = mentioned.isEmpty() || !mentioned_matches_local;
+
     bool anyReset = false;
     for (int i = 0; i <= m_current_user_index; ++i) {
+        if (m_session.messages.at(i).role != QLatin1String("user"))
+            continue;
         for (auto &a : m_session.messages[i].attachments) {
             if (a.serverId.isEmpty())
                 continue;
-            const bool hit = mentioned.isEmpty() ? (i == m_current_user_index)
-                                                 : mentioned.contains(a.serverId);
+            const bool hit = reset_all || mentioned_set.contains(a.serverId);
             if (hit) {
                 a.serverId.clear();
                 a.uploadState = QStringLiteral("pending");
+                a.uploadError.clear();
                 anyReset = true;
             }
         }
@@ -1083,4 +1264,47 @@ void ChatController::save_current(bool touch)
 void ChatController::refresh_session_meta()
 {
     emit sessions_changed();
+}
+
+/**
+ * @brief       安全清理已删除会话引用的本地附件目录与远端文件
+ *
+ * 本地目录必须位于附件根目录（<数据目录>/attachments）之下且目录名等于附件 id 才允许递归删除；
+ * 单个 localPath 文件仅在确认位于附件根目录内的子目录中时才单文件删除，绝不直接对任意 localPath 递归删除。
+ * @param[in]   {session} const Session& 被删除的会话对象
+ * @return      none
+ * @doxygen_sig_fp e2d4e48490d8a851
+ */
+void ChatController::cleanup_session_attachments(const Session &session)
+{
+    QSet<QString> server_ids;
+    QString root_abs;
+    if (m_attachments) {
+        root_abs = QDir::cleanPath(QFileInfo(m_attachments->attachments_dir()).absoluteFilePath());
+    }
+
+    for (const llm::Message &m : session.messages) {
+        for (const llm::MessageAttachment &att : m.attachments) {
+            if (!att.serverId.trimmed().isEmpty())
+                server_ids.insert(att.serverId.trimmed());
+
+            if (root_abs.isEmpty() || !is_safe_dir_name(att.id))
+                continue;
+            const QString att_dir = QDir(root_abs).filePath(att.id);
+            const QFileInfo dir_info(att_dir);
+            const QString dir_clean = QDir::cleanPath(dir_info.absoluteFilePath());
+            // 双重确认目录父路径就是附件根目录、目录名就是附件 ID
+            if (dir_info.absolutePath() != root_abs || dir_info.fileName() != att.id)
+                continue;
+            if (!dir_clean.startsWith(root_abs + QLatin1Char('/')))
+                continue;
+            QDir(dir_clean).removeRecursively();
+        }
+    }
+
+    // 服务端文件尽力发送 DELETE（不依赖附件仍在草稿任务列表中）
+    if (m_attachments) {
+        for (const QString &sid : server_ids)
+            m_attachments->remove_server_file(sid);
+    }
 }

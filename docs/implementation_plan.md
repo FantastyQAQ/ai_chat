@@ -17,7 +17,7 @@
 - 暂不实现：语音输入与朗读、数学公式、Mermaid、消息分支与编辑重生成、移动端布局、深色主题、在线自动更新。
 - 已补充：历史会话 ZIP 导入导出（与 chat-demo 的 `export_format_version: 3` 兼容，导入仅保留当前分支）；模型提供商配置（DeepSeek 账号、内置目录与自定义 API，协议支持 DeepSeek、anthropic-messages、openai-completions）。
 - API Key：接受明文保存到 `QSettings`（INI 格式），设置页明确提示风险；后续可改用 Windows 凭据保护。
-- 模型默认 `deepseek-flash`，提供 `deepseek-v4-pro` 选项；API 根地址默认 `https://api.deepseek.com`，可在高级设置中修改。
+- 模型默认 `deepseek-flash`，提供 `deepseek-v4-pro` 选项；API 根地址默认 `https://api.deepseek.com`，可在高级设置中修改。官方实测 `deepseek-v4-pro` 不支持服务端工具（`deepseek_read_url`/`deepseek_web_search`）、`title` 与 `latest_reminder`（请求返回 400），仅 `deepseek-flash` 携带这些扩展，`deepseek-v4-pro` 自动按纯文本多轮对话发送（保留 `thinking` 与 `safety_check`）。
 - 联网搜索与附件都纳入第一版。
 
 ## 3. 对 E:\code\qt 现有工程的对比结论
@@ -135,7 +135,7 @@ ai_chat/
 - `deepseek_read_url` 始终声明；`deepseek_web_search` 仅在“联网搜索”开关开启时声明。
 - `title` 仅在会话无标题时携带，从 `message_delta.delta.title` 取自动标题；用户手动重命名后不再覆盖。
 - 默认不发送 `max_tokens`（与 chat-demo 一致）；设置页保留可选值，留空不发送，需要时按 harness 默认 `256000` 发送。
-- `latest_reminder`：chat-demo 每轮请求都会在对应 `user` 消息前插入一条 `{role:"latest_reminder", content}`，内容为「日期,星期,地区,Web,回复语言」。这是服务端的 Chat Engine 扩展，缺失时模型不知道当前日期。第一版实现一个不含地区的简化版本（日期、星期、`Web`、回复语言），地区设置后续再补。
+- `latest_reminder`：chat-demo 每轮请求都会在对应 `user` 消息前插入一条 `{role:"latest_reminder", content}`，内容为「日期,星期,地区,Web,回复语言」。这是服务端的 Chat Engine 扩展，缺失时模型不知道当前日期。服务端强制校验至少 5 个逗号分隔字段（地区段可留空），本工程使用 `YYYY-MM-DD,星期,,Web,中文`（与 chat-demo 未设置地区时的输出一致）。
 - 不实现 location（地区/省市）设置。
 
 ### 6.4 SSE 解析与事件翻译
@@ -188,7 +188,7 @@ ai_chat/
 - 请求嵌入：用户消息中包含 `{type:"image", source:{type:"file", file_id}}` 或 `{type:"document", source:{type:"file", file_id}}`，文本单独成 `text` 块；无原件的旧附件不进入请求。
 - 本地持久化：附件原件保存到 `QStandardPaths::AppDataLocation/attachments/<id>/<原文件名>`，会话 JSON 记录 id、name、size、mime、isImage、serverId、localPath；历史附件在发送前若缺 `serverId` 自动补传。
 - `file_id` 失效处理：服务端返回文件类错误时，清空对应附件的 `serverId`，用本地原件重新上传并重发；报错里点名了 `file_id` 就只重置这些，没点名则重置本次请求用到的全部附件；最多重试 2 次，退避 1 秒、2 秒；仍失败则展示原始错误。
-- **风险点**：chat-demo `types.ts` 的注释写明「扩展模式不支持 `document`，返回 400」，而所有请求都因 `safety_check.level=high` 处于扩展模式。按此注释，非图片附件在当前接口下应无法使用。但 chat-demo 的界面和代码仍在正常走非图片附件的上传与 `document` 块流程，两者矛盾，需要用真实 Key 实测确认。若实测返回 400，则第一版非图片附件改为本地提取文本后作为文字发送（纯文本、代码、Markdown、CSV 等可直接读取；PDF/Office 无法本地解析，先提示不支持），图片附件不受影响。
+- **实测结论（2026-12-28）**：扩展模式下 `document` 文件块可用，真实上传 txt 后 `deepseek-flash` 与 `deepseek-v4-pro` 均能读取内容；chat-demo 类型注释中「扩展模式不支持 document，返回 400」的说法与实测不符。`/models` 元数据标明 `deepseek-v4-pro` 的输入模态只有 `text`，不支持图片输入，应用对 v4-pro 拦截图片附件并保留 document 文件块。
 
 ## 7. 界面与交互
 
@@ -198,7 +198,7 @@ ai_chat/
 - 消息展示：用户消息显示文本与附件；助手消息由 `MessageWidget` 组合展示：可折叠思考块、工具步骤时间线、正文 `QTextBrowser`（Markdown 渲染）、引用角标与来源列表、错误条与重试按钮。
 - Markdown：使用 `QTextDocument::setMarkdown` 或等价导入，支持标题、列表、引用、链接、表格、代码块；代码块等宽字体并做基础语法高亮（`QSyntaxHighlighter`，先覆盖常用语言或通用高亮）。
 - 流式渲染：`QTimer` 约 50 ms 合并刷新，避免每个 delta 触发重绘；自动滚动仅在用户位于底部附近时进行。
-- 设置对话框：API Key（密码输入、显示切换、保存前调用 `/models` 校验）、模型选择、思考默认值、联网搜索默认值、可选 `max_tokens`、API 根地址（高级项）、数据目录入口；显示“API Key 明文保存在本机配置文件”的提示。
+- 设置对话框：通用设置（思考默认值、联网搜索默认值、可选 `max_tokens`、数据目录入口）、模型页（提供商卡片与 API 密钥，可“获取可用模型”调用 `/models` 校验并拉取模型列表）、数据管理页；显示“API Key 明文保存在本机配置文件”的提示。
 - 关于对话框：显示 `app_info.h` 元信息。
 - 主题：第一版沿用 Fusion 浅色主题，QSS 集中管理；深色主题后续。
 
@@ -257,7 +257,7 @@ mingw32-make.exe -j4
 ## 11. 风险与待确认
 
 1. Qt 6.12.1 MinGW 64 位已安装（`D:\sw\Qt6.12.0\6.12.1\mingw_64`），开工前需确认 Qt Creator 已自动识别该套件；若没有，手动添加 qmake 路径 `D:\sw\Qt6.12.0\6.12.1\mingw_64\bin\qmake.exe`。
-2. 扩展模式下 `document` 块可能被服务端拒绝（chat-demo 类型注释写明返回 400，但其代码仍在使用），需真实请求验证后决定非图片附件方案。
+2. 扩展模式下 `document` 块已用真实 Key 验证可用（2026-12-28），无需改为本地提取文本；`deepseek-v4-pro` 输入模态仅 `text`，图片输入不支持。
 3. `deepseek-flash` / `deepseek-v4-pro` 与服务端工具协议可能随 API 更新变化；实现中用真实请求确认模型 ID 与字段兼容性。
 4. 第一版不实现 location 设置、语音、数学公式、Mermaid、消息分支与续写、自动更新；如需可另开阶段。历史 ZIP 导入导出已实现，导入时只保留当前分支，非当前分支、原工具调用 ID、附件非图片原件不会还原。
 5. API Key 明文保存在 `QSettings` INI 文件，属于已确认接受的折中。

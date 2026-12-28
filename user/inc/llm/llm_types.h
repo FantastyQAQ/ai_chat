@@ -129,6 +129,7 @@ struct Message {
     bool errorRetryable = false;
     Usage usage;
     QString createdAt;
+    QString latestReminder;                    ///< 本轮回复生成时的 latest_reminder 快照（用于跨轮去重与跨天日期还原）
 };
 
 enum class StreamChunkType {

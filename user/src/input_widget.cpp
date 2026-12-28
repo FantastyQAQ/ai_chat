@@ -514,8 +514,9 @@ void InputWidget::set_sending(bool sending)
     m_send_button->update();
     m_edit->setEnabled(!sending);
     m_attach_button->setEnabled(!sending);
-    m_thinking_button->setEnabled(!sending);
-    m_search_button->setEnabled(!sending);
+    // 开关可用态同时取决于当前模型能力与是否正在发送
+    m_thinking_button->setEnabled(m_thinking_options && !sending);
+    m_search_button->setEnabled(m_search_options && !sending);
     on_text_changed();
 }
 
@@ -544,43 +545,61 @@ void InputWidget::set_thinking_checked(bool checked)
 void InputWidget::set_model_choices(const QVector<ModelProvider> &providers, const QString &providerId,
                                     const QString &model)
 {
-    QSignalBlocker blocker(m_model_combo);
-    m_model_combo->clear();
-    int current = -1;
-    for (const ModelProvider &p : providers) {
-        if (!protocol::is_sendable(p.protocol))
-            continue;
-        for (const QString &m : p.models) {
-            // 用换行分隔提供商与模型，避免 ID 中的符号引起歧义
-            const QString data = p.id + QLatin1Char('\n') + m;
-            m_model_combo->addItem(p.name + QStringLiteral(" · ") + m, data);
-            if (p.id == providerId && m == model)
-                current = m_model_combo->count() - 1;
+    bool fallback_to_first = false;
+    {
+        QSignalBlocker blocker(m_model_combo);
+        m_model_combo->clear();
+        int current = -1;
+        for (const ModelProvider &p : providers) {
+            if (!protocol::is_sendable(p.protocol))
+                continue;
+            for (const QString &m : p.models) {
+                // 用换行分隔提供商与模型，避免 ID 中的符号引起歧义
+                const QString data = p.id + QLatin1Char('\n') + m;
+                m_model_combo->addItem(p.name + QStringLiteral(" · ") + m, data);
+                if (p.id == providerId && m == model)
+                    current = m_model_combo->count() - 1;
+            }
         }
+        if (m_model_combo->count() == 0) {
+            m_model_combo->addItem(QStringLiteral("未配置模型"));
+            m_model_combo->setEnabled(false);
+            return;
+        }
+        m_model_combo->setEnabled(true);
+        m_model_combo->setCurrentIndex(current >= 0 ? current : 0);
+        fallback_to_first = (current < 0);
     }
-    if (m_model_combo->count() == 0) {
-        m_model_combo->addItem(QStringLiteral("未配置模型"));
-        m_model_combo->setEnabled(false);
-        return;
+
+    // 当前设置模型不可发送（如协议被过滤或已被移除）时，界面落到了第 0 项；
+    // 走出信号屏蔽区后发出与用户手动切换相同的 model_changed，让 MainWindow 回写设置并刷新开关与横幅
+    if (fallback_to_first && m_model_combo->count() > 0) {
+        const QStringList parts = m_model_combo->itemData(0).toString().split(QLatin1Char('\n'));
+        if (parts.size() == 2)
+            emit model_changed(parts.at(0), parts.at(1));
     }
-    m_model_combo->setEnabled(true);
-    m_model_combo->setCurrentIndex(current >= 0 ? current : 0);
 }
 
 /**
- * @brief       设置深度思考与联网搜索是否可用（仅 DeepSeek 协议支持）
+ * @brief       设置深度思考与联网搜索是否可用（思考仅 DeepSeek 账号支持，搜索仅 deepseek-flash 支持）
  *
- * @param[in]   {enabled} bool 是否可用
+ * @param[in]   {thinking_enabled} bool 深度思考是否可用
+ * @param[in]   {search_enabled} bool 联网搜索是否可用
  * @return      none
- * @doxygen_sig_fp 26b480b6b5d10a40
+ * @doxygen_sig_fp 1992dddc5c0908f5
  */
-void InputWidget::set_deepseek_options_enabled(bool enabled)
+void InputWidget::set_deepseek_options_enabled(bool thinking_enabled, bool search_enabled)
 {
-    const QString hint = QStringLiteral("仅 DeepSeek 账号支持该选项");
-    m_thinking_button->setEnabled(enabled);
-    m_thinking_button->setToolTip(enabled ? QString() : hint);
-    m_search_button->setEnabled(enabled);
-    m_search_button->setToolTip(enabled ? QString() : hint);
+    m_thinking_options = thinking_enabled;
+    m_search_options = search_enabled;
+    m_thinking_button->setEnabled(thinking_enabled && !m_sending);
+    m_thinking_button->setToolTip(thinking_enabled ? QString() : QStringLiteral("仅 DeepSeek 账号支持该选项"));
+    m_search_button->setEnabled(search_enabled && !m_sending);
+    QString search_hint;
+    if (!search_enabled)
+        search_hint = thinking_enabled ? QStringLiteral("仅 deepseek-flash 支持联网搜索")
+                                       : QStringLiteral("仅 DeepSeek 账号支持该选项");
+    m_search_button->setToolTip(search_hint);
 }
 
 /**

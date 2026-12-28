@@ -421,8 +421,19 @@ void ModelsSettingsPage::open_editor(const ModelProvider &provider, bool customM
         m_mode_custom->setChecked(m_custom_mode);
     }
     {
-        // 编辑已有条目时保留已保存的端点，避免下拉框的选择覆盖配置
+        // 每次打开重建目录下拉框：新建时过滤掉已添加的内置目录项，避免重复添加覆盖已有配置；
+        // 编辑时额外保留当前项自身 ID，保证 findText 能选中它
         QSignalBlocker blocker(m_catalog_combo);
+        m_catalog_combo->clear();
+        m_catalog_combo->addItem(QStringLiteral("请选择提供商"));
+        QStringList added_ids;
+        for (const ModelProvider &saved : m_settings->providers())
+            added_ids.append(saved.id);
+        for (const ModelProvider &t : builtin_catalog()) {
+            if (t.id == provider.id || !added_ids.contains(t.id))
+                m_catalog_combo->addItem(t.id);
+        }
+        // 编辑已有条目时保留已保存的端点，避免下拉框的选择覆盖配置
         const int index = m_catalog_combo->findText(provider.id);
         m_catalog_combo->setCurrentIndex(!m_custom_mode && editing && index > 0 ? index : 0);
         m_catalog_combo->setEnabled(!editing);
@@ -759,6 +770,14 @@ bool ModelsSettingsPage::collect_editor(ModelProvider *out, QString *error) cons
     if (p.models.isEmpty()) {
         *error = QStringLiteral("请至少获取或添加一个模型。");
         return false;
+    }
+    // 防冲突保护：只有正在编辑该项（m_editing_id 等于该项 ID）才允许替换，
+    // 新建模式下若 ID 已存在则拒绝保存，防止用空 API Key 静默覆盖已有配置
+    for (const ModelProvider &old : m_settings->providers()) {
+        if (old.id == p.id && m_editing_id != p.id) {
+            *error = QStringLiteral("该提供商已添加，请直接编辑已有配置。");
+            return false;
+        }
     }
     *out = p;
     return true;

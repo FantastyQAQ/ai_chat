@@ -60,6 +60,13 @@ private slots:
      */
     void title_and_usage();
     /**
+     * @brief       测试标题仅在正常结束时采用并去除空白
+     *
+     * @return      none
+     * @doxygen_sig_fp 304235ddcd20e392
+     */
+    void title_requires_normal_stop_and_trims();
+    /**
      * @brief       测试 refusal 时丢弃思考与正文块
      *
      * @return      none
@@ -153,6 +160,39 @@ void DeepSeekTranslatorTest::text_thinking_signature_citations()
     QCOMPARE(tr.title(), QStringLiteral("标题A"));
     QCOMPARE(tr.usage().outputTokens, 7);
     QCOMPARE(tr.usage().inputTokens, 3);
+}
+
+/**
+ * @brief       测试标题仅在 end_turn/max_tokens 时采用并去除首尾空白
+ *
+ * @return      none
+ * @doxygen_sig_fp cd4a7f293e82b499
+ */
+void DeepSeekTranslatorTest::title_requires_normal_stop_and_trims()
+{
+    DeepSeekTranslator refused;
+    const auto refused_chunks = feed(
+        refused, QStringLiteral("message_delta"),
+        R"({"type":"message_delta","delta":{"stop_reason":"refusal","title":"拒绝标题"}})");
+    bool got_title = false;
+    for (const auto &c : refused_chunks)
+        got_title = got_title || c.type == llm::StreamChunkType::Title;
+    QVERIFY(!got_title);
+    QVERIFY(refused.title().isEmpty());
+
+    DeepSeekTranslator trimmed;
+    const auto trimmed_chunks = feed(
+        trimmed, QStringLiteral("message_delta"),
+        R"({"type":"message_delta","delta":{"stop_reason":"end_turn","title":"  标题B  "}})");
+    got_title = false;
+    for (const auto &c : trimmed_chunks) {
+        if (c.type == llm::StreamChunkType::Title) {
+            got_title = true;
+            QCOMPARE(c.title, QStringLiteral("标题B"));
+        }
+    }
+    QVERIFY(got_title);
+    QCOMPARE(trimmed.title(), QStringLiteral("标题B"));
 }
 
 /**

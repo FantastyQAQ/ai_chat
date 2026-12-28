@@ -94,7 +94,9 @@ bool is_retryable_code(LlmErrorCode code)
     case LlmErrorCode::Server:
     case LlmErrorCode::Timeout:
     case LlmErrorCode::Transport:
+    // StreamClosed 与 EmptyResponse 属于可恢复异常；自动重试仍由 RetryPolicy 的 hadOutput 门控，仅无输出时重试
     case LlmErrorCode::StreamClosed:
+    case LlmErrorCode::EmptyResponse:
         return true;
     default:
         return false;
@@ -263,11 +265,24 @@ LlmError classify_http_error(int status, const QByteArray &body, const QString &
     const bool serverType = rawType.contains(QStringLiteral("api_error"), Qt::CaseInsensitive)
         || rawType.contains(QStringLiteral("overloaded"), Qt::CaseInsensitive)
         || rawType.contains(QStringLiteral("server_error"), Qt::CaseInsensitive);
-    const bool fileText = lower.contains(QStringLiteral("file_id"))
-        || lower.contains(QStringLiteral("file id"))
-        || lower.contains(QStringLiteral("file not found"))
-        || lower.contains(QStringLiteral("document"))
-        || lower.contains(QStringLiteral("file"));
+    // 仅 400 且精确命中三种 file_id 失效文案时才判附件错误，避免普通 document/file 参数报错触发附件重传
+    static const QRegularExpression file_patterns[] = {
+        QRegularExpression(QStringLiteral("file_ids do not exist or are not created under your account"),
+                           QRegularExpression::CaseInsensitiveOption),
+        QRegularExpression(QStringLiteral("file data not found for file_id"),
+                           QRegularExpression::CaseInsensitiveOption),
+        QRegularExpression(QStringLiteral("\\.source\\.file_id: invalid file_id"),
+                           QRegularExpression::CaseInsensitiveOption),
+    };
+    bool file_related = false;
+    if (status == 400) {
+        for (const QRegularExpression &re : file_patterns) {
+            if (re.match(msg).hasMatch()) {
+                file_related = true;
+                break;
+            }
+        }
+    }
 
     if (status == 401 || status == 403 || authType) {
         e.code = LlmErrorCode::Auth;
@@ -277,16 +292,16 @@ LlmError classify_http_error(int status, const QByteArray &body, const QString &
         e.code = LlmErrorCode::RateLimit;
     } else if (contextText) {
         e.code = LlmErrorCode::ContextWindowExceeded;
+    } else if (file_related) {
+        e.code = LlmErrorCode::FileError;
     } else if (status == 400 || status == 413) {
-        e.code = fileText ? LlmErrorCode::FileError : LlmErrorCode::InvalidRequest;
+        e.code = LlmErrorCode::InvalidRequest;
     } else if (status >= 500 || serverType) {
         e.code = LlmErrorCode::Server;
-    } else if (fileText && (status == 404 || status == 422)) {
-        e.code = LlmErrorCode::FileError;
     } else {
         e.code = LlmErrorCode::HttpError;
     }
-    e.fileRelated = fileText;
+    e.fileRelated = (e.code == LlmErrorCode::FileError);
     return e;
 }
 
@@ -327,20 +342,26 @@ LlmError parse_sse_error_object(const QJsonObject &obj)
     else
         errObj = obj;
     e.rawType = errObj.value(QStringLiteral("type")).toString();
-    e.message = errObj.value(QStringLiteral("message")).toString();
-    const QString lower = (e.rawType + QLatin1Char(' ') + e.message).toLower();
-    if (e.rawType.contains(QStringLiteral("overloaded"), Qt::CaseInsensitive)
-        || e.rawType.contains(QStringLiteral("api_error"), Qt::CaseInsensitive)
-        || e.rawType.contains(QStringLiteral("server_error"), Qt::CaseInsensitive))
-        e.code = LlmErrorCode::Server;
-    else if (e.rawType.contains(QStringLiteral("rate_limit"), Qt::CaseInsensitive))
-        e.code = LlmErrorCode::RateLimit;
-    else if (e.rawType.contains(QStringLiteral("authentication"), Qt::CaseInsensitive))
+    // error 字段为字符串时直接作为错误消息，否则读取对象里的 message
+    e.message = errVal.isString() ? errVal.toString()
+                                  : errObj.value(QStringLiteral("message")).toString();
+
+    const QString raw_lower = e.rawType.toLower();
+    const QString lower = (raw_lower + QLatin1Char(' ') + e.message).toLower();
+    if (raw_lower.contains(QStringLiteral("permission"))
+        || raw_lower.contains(QStringLiteral("authentication"))) {
         e.code = LlmErrorCode::Auth;
-    else if (lower.contains(QStringLiteral("context")))
+    } else if (raw_lower.contains(QStringLiteral("rate_limit"))) {
+        e.code = LlmErrorCode::RateLimit;
+    } else if (lower.contains(QStringLiteral("context"))) {
+        // 上下文超限可能包裹在 invalid_request_error 中，优先按消息与类型里的 context 识别
         e.code = LlmErrorCode::ContextWindowExceeded;
-    else
+    } else if (raw_lower.contains(QStringLiteral("invalid_request_error"))) {
+        e.code = LlmErrorCode::InvalidRequest;
+    } else {
+        // overloaded / api_error / server_error 以及无明确 type 的流内错误统一兜底 Server
         e.code = LlmErrorCode::Server;
+    }
     return e;
 }
 

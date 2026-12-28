@@ -18,6 +18,7 @@
 #include "message_widget.h"
 
 #include <QMap>
+#include <QStringList>
 #include <QScrollArea>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -153,6 +154,7 @@ private:
      * @brief       构建完成后持续对齐到底部，直到布局稳定或用户主动滚动
      *
      * @return      none
+     * @doxygen_sig_fp 0bc655a3d4ec903a
      */
     void settle_scroll_to_bottom();
 
@@ -162,6 +164,7 @@ private:
     QLabel *m_empty_label = nullptr;
     MessageNavBar *m_nav = nullptr;
     QVector<MessageWidget *> m_widgets;
+    QStringList m_rendered_ids;  // 当前列表已渲染消息的稳定 ID，用于判断纯尾部追加
     QVector<int> m_user_slots;   // 导航条各条目对应的 m_widgets 下标
     QTimer m_flush_timer;
     QTimer m_bottom_timer;           // 布局稳定计时，期间范围变化继续贴底

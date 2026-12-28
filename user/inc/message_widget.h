@@ -227,6 +227,8 @@ private:
     bool m_thinking_expanded = false;
     bool m_has_process = false;
     bool m_sources_expanded = false;
+    QString m_last_thinking_text;  // 上次写入思考框的文本，未变化时跳过 setPlainText
+    QString m_last_markdown;       // 上次写入正文的 Markdown，未变化时跳过 setMarkdown
 
     QVBoxLayout *m_root = nullptr;
     MarkdownHighlighter *m_highlighter = nullptr;

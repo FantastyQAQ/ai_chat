@@ -329,6 +329,8 @@ QJsonObject message_to_json(const Message &m)
     if (m.usage.inputTokens > 0 || m.usage.outputTokens > 0 || !m.usage.raw.isEmpty())
         o.insert(QStringLiteral("usage"), usage_to_json(m.usage));
     o.insert(QStringLiteral("createdAt"), m.createdAt);
+    if (!m.latestReminder.isEmpty())
+        o.insert(QStringLiteral("latestReminder"), m.latestReminder);
     return o;
 }
 
@@ -356,6 +358,7 @@ Message message_from_json(const QJsonObject &o)
     m.errorRetryable = o.value(QStringLiteral("errorRetryable")).toBool(false);
     m.usage = usage_from_json(o.value(QStringLiteral("usage")).toObject());
     m.createdAt = o.value(QStringLiteral("createdAt")).toString();
+    m.latestReminder = o.value(QStringLiteral("latestReminder")).toString();
     return m;
 }
 
@@ -371,6 +374,7 @@ Message message_from_json(const QJsonObject &o)
 SessionStore::SessionStore(const QString &dataDir)
     : m_data_dir(dataDir)
 {
+    recover_interrupted_backups();
 }
 
 /**
@@ -448,6 +452,10 @@ QVector<SessionMeta> SessionStore::list_sessions() const
         return result;
     const QFileInfoList files = dir.entryInfoList(QStringList() << QStringLiteral("*.json"), QDir::Files);
     for (const QFileInfo &fi : files) {
+        // 以文件名作为可信 ID 来源，非法文件名或内部 id 不一致的文件直接跳过
+        const QString file_id = fi.completeBaseName();
+        if (!check_safe_id(file_id))
+            continue;
         QFile f(fi.absoluteFilePath());
         if (!f.open(QIODevice::ReadOnly))
             continue;
@@ -456,8 +464,11 @@ QVector<SessionMeta> SessionStore::list_sessions() const
         if (!doc.isObject())
             continue;
         const QJsonObject o = doc.object();
+        const QString json_id = o.value(QStringLiteral("id")).toString();
+        if (!json_id.isEmpty() && json_id != file_id)
+            continue;
         SessionMeta meta;
-        meta.id = o.value(QStringLiteral("id")).toString(fi.completeBaseName());
+        meta.id = file_id;
         meta.title = o.value(QStringLiteral("title")).toString();
         meta.createdAt = parse_datetime(o.value(QStringLiteral("createdAt")));
         meta.updatedAt = parse_datetime(o.value(QStringLiteral("updatedAt")));
@@ -488,6 +499,11 @@ QVector<SessionMeta> SessionStore::list_sessions() const
  */
 bool SessionStore::load_session(const QString &id, Session *out, QString *error) const
 {
+    if (!check_safe_id(id)) {
+        if (error)
+            *error = QStringLiteral("会话 ID 不合法");
+        return false;
+    }
     QFile f(session_path(id));
     if (!f.open(QIODevice::ReadOnly)) {
         if (error)
@@ -503,7 +519,8 @@ bool SessionStore::load_session(const QString &id, Session *out, QString *error)
     }
     const QJsonObject o = doc.object();
     Session s;
-    s.id = o.value(QStringLiteral("id")).toString(id);
+    // 强制以请求的安全 ID 为准，避免后续保存时因内部 id 不一致写出到其它路径
+    s.id = id;
     s.title = o.value(QStringLiteral("title")).toString();
     s.createdAt = parse_datetime(o.value(QStringLiteral("createdAt")));
     s.updatedAt = parse_datetime(o.value(QStringLiteral("updatedAt")));
@@ -530,7 +547,29 @@ bool SessionStore::load_session(const QString &id, Session *out, QString *error)
  */
 bool SessionStore::save_session(const Session &session, QString *error) const
 {
-    QDir().mkpath(sessions_dir());
+    return save_session_to_dir(sessions_dir(), session, error);
+}
+
+/**
+ * @brief       将指定会话原子写入到给定目录（用于导入暂存区）
+ * @param[in]   {dir} const QString& 目标目录
+ * @param[in]   {session} const Session& 会话对象
+ * @param[out]  {error} QString* 错误信息输出
+ * @return      写入成功返回 true
+ * @doxygen_sig_fp 8f39fba219814b93
+ */
+bool SessionStore::save_session_to_dir(const QString &dir, const Session &session, QString *error) const
+{
+    if (!check_safe_id(session.id) || dir.trimmed().isEmpty()) {
+        if (error)
+            *error = QStringLiteral("会话 ID 不合法");
+        return false;
+    }
+    if (!QDir().mkpath(dir)) {
+        if (error)
+            *error = QStringLiteral("无法创建会话目录");
+        return false;
+    }
     QJsonObject o;
     o.insert(QStringLiteral("id"), session.id);
     o.insert(QStringLiteral("title"), session.title);
@@ -543,7 +582,7 @@ bool SessionStore::save_session(const Session &session, QString *error) const
         msgs.append(message_to_json(m));
     o.insert(QStringLiteral("messages"), msgs);
 
-    QSaveFile file(session_path(session.id));
+    QSaveFile file(QDir(dir).filePath(session.id + QStringLiteral(".json")));
     if (!file.open(QIODevice::WriteOnly)) {
         if (error)
             *error = file.errorString();
@@ -573,10 +612,64 @@ bool SessionStore::save_session(const Session &session, QString *error) const
  */
 bool SessionStore::delete_session(const QString &id) const
 {
+    if (!check_safe_id(id))
+        return false;
     QFile f(session_path(id));
     if (!f.exists())
         return true;
     return f.remove();
+}
+
+/**
+ * @brief       校验会话 ID 是否可安全用作文件名
+ * @param[in]   {id} const QString& 会话 ID
+ * @return      ID 安全可用返回 true
+ * @doxygen_sig_fp 0fd8692ea0aa7abd
+ */
+bool SessionStore::check_safe_id(const QString &id)
+{
+    if (id.isEmpty() || id.size() > 128)
+        return false;
+    if (id == QLatin1String(".") || id == QLatin1String(".."))
+        return false;
+    if (id.contains(QLatin1String("..")))
+        return false;
+    return !id.contains(QLatin1Char('/')) && !id.contains(QLatin1Char('\\'))
+           && !id.contains(QLatin1Char(':'));
+}
+
+/**
+ * @brief       恢复中断导入遗留的孤儿备份目录并清理孤儿暂存目录
+ *
+ * 扫描数据目录下 sessions 与 attachments 的同名前缀目录：
+ * 原目录不存在时将 .bak-<token> 改名恢复；原目录已存在时保守保留备份不删除；
+ * .new-<token> 暂存目录尚未切换为正式目录，可直接安全删除。
+ * @return      none
+ * @doxygen_sig_fp ad67dda100eff9f2
+ */
+void SessionStore::recover_interrupted_backups() const
+{
+    QDir parent(m_data_dir);
+    if (m_data_dir.trimmed().isEmpty() || !parent.exists())
+        return;
+    const QString root = QDir::cleanPath(parent.absolutePath());
+    const QStringList bases = {QStringLiteral("sessions"), QStringLiteral("attachments")};
+    for (const QString &base : bases) {
+        const QString target = QDir(root).filePath(base);
+        const QStringList new_filters{base + QStringLiteral(".new-*")};
+        const QFileInfoList staged = parent.entryInfoList(new_filters, QDir::Dirs | QDir::NoDotAndDotDot);
+        for (const QFileInfo &fi : staged)
+            QDir(fi.absoluteFilePath()).removeRecursively();
+
+        if (QFileInfo::exists(target))
+            continue;
+        const QStringList bak_filters{base + QStringLiteral(".bak-*")};
+        const QFileInfoList backups = parent.entryInfoList(bak_filters, QDir::Dirs | QDir::NoDotAndDotDot);
+        for (const QFileInfo &fi : backups) {
+            if (QDir().rename(fi.absoluteFilePath(), target))
+                break;
+        }
+    }
 }
 
 /**

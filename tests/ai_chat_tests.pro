@@ -27,11 +27,13 @@ SOURCES += \
     history_archive_test.cpp \
     provider_test.cpp \
     data_dir_test.cpp \
+    chat_controller_test.cpp \
     ../user/src/app_settings.cpp \
     ../user/src/attachment_manager.cpp \
     ../user/src/history_archive.cpp \
     ../user/src/model_provider.cpp \
     ../user/src/session_store.cpp \
+    ../user/src/chat_controller.cpp \
     ../user/src/llm/llm_adapter.cpp \
     ../user/src/llm/llm_error.cpp \
     ../user/src/llm/llm_types.cpp \
@@ -44,5 +46,6 @@ SOURCES += \
 HEADERS += \
     ../user/inc/app_settings.h \
     ../user/inc/attachment_manager.h \
+    ../user/inc/chat_controller.h \
     ../user/inc/llm/llm_adapter.h \
     ../user/inc/llm/deepseek_adapter.h

@@ -137,6 +137,21 @@ void AttachmentRulesTest::image_scaling()
     QVERIFY(!scaled2);
     QCOMPARE(out2.width(), 100);
     QCOMPARE(out2.height(), 50);
+
+    // 极细长图片：整数除法曾把短边算成 0 导致缩放失败，修复后短边至少为 1 且不产生空图
+    QImage thin_tall(1, 20000, QImage::Format_RGB32);
+    thin_tall.fill(Qt::white);
+    const QImage tall_out = AttachmentManager::scale_image_if_needed(thin_tall);
+    QVERIFY(!tall_out.isNull());
+    QVERIFY(tall_out.width() >= 1);
+    QVERIFY(tall_out.height() <= 4096);
+
+    QImage thin_wide(20000, 1, QImage::Format_RGB32);
+    thin_wide.fill(Qt::white);
+    const QImage wide_out = AttachmentManager::scale_image_if_needed(thin_wide);
+    QVERIFY(!wide_out.isNull());
+    QVERIFY(wide_out.height() >= 1);
+    QVERIFY(wide_out.width() <= 4096);
 }
 
 /**

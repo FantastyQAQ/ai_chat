@@ -87,18 +87,29 @@ QVector<SseParser::Event> SseParser::feed(const QByteArray &bytes)
 }
 
 /**
- * @brief       结束输入并丢弃未完整的帧
+ * @brief       结束输入并处理末尾单独的 \r
  *
- * @return      none
- * @doxygen_sig_fp 05fe7ed01e659430
+ * 规范上未以空行结束的帧在流结束时丢弃；但若剩余缓冲仅为一个 \r，
+ * 它本身就是结束当前帧的空行终止符（前半行 \n 已在上一次 feed 消费），需要补派发。
+ *
+ * @return      流结束时补充派发的事件列表
+ * @doxygen_sig_fp 02417ae6f6e2ca30
  */
-void SseParser::finish()
+QVector<SseParser::Event> SseParser::finish()
 {
-    // 规范：未以空行结束的帧在流结束时丢弃
+    QVector<Event> events;
+    // 仅末尾单独 \r 代表空行；其余残留内容（如 data: incomplete\r）均非完整空行帧，直接丢弃
+    if (m_buffer == QByteArrayLiteral("\r") && m_has_data) {
+        Event ev;
+        ev.type = m_event_type.isEmpty() ? QStringLiteral("message") : m_event_type;
+        ev.data = m_data_lines.join(QLatin1Char('\n'));
+        events.append(ev);
+    }
     m_buffer.clear();
     m_event_type.clear();
     m_data_lines.clear();
     m_has_data = false;
+    return events;
 }
 
 /**

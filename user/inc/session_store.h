@@ -103,6 +103,16 @@ public:
      */
     bool save_session(const Session &session, QString *error = nullptr) const;
     /**
+     * @brief       将指定会话原子写入给定目录（用于导入暂存区）
+     *
+     * @param[in]   {dir} const QString& 目标目录
+     * @param[in]   {session} const Session& 会话对象
+     * @param[in]   {error} QString*= 错误信息输出
+     * @return      操作是否成功
+     * @doxygen_sig_fp 149b28284381942e
+     */
+    bool save_session_to_dir(const QString &dir, const Session &session, QString *error = nullptr) const;
+    /**
      * @brief       删除指定会话及本地文件
      *
      * @param[in]   {id} const QString& 对象标识
@@ -133,6 +143,22 @@ public:
      * @doxygen_sig_fp da71f826d7e31aa5
      */
     static QString make_preview(const Session &session);
+
+    /**
+     * @brief       校验会话 ID 是否可安全用作文件名
+     *
+     * @param[in]   {id} const QString& 会话 ID
+     * @return      安全返回 true
+     * @doxygen_sig_fp db4e049694047a7c
+     */
+    static bool check_safe_id(const QString &id);
+    /**
+     * @brief       恢复中断导入遗留的孤儿备份并清理暂存目录
+     *
+     * @return      none
+     * @doxygen_sig_fp c674a508ed0cc345
+     */
+    void recover_interrupted_backups() const;
 
 private:
     /**

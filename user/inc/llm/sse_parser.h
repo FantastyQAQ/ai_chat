@@ -46,12 +46,12 @@ public:
     QVector<Event> feed(const QByteArray &bytes);
 
     /**
-     * @brief       结束输入并丢弃未完整的帧
+     * @brief       结束输入，末尾 \r 构成空行时派发最后一帧并丢弃其余未完成帧
      *
-     * @return      none
-     * @doxygen_sig_fp 80d74fdc39604ebf
+     * @return      流结束时补充派发的事件列表
+     * @doxygen_sig_fp dde4b0607e74fcda
      */
-    void finish();
+    QVector<Event> finish();
 
     /**
      * @brief       重置 SSE 解析状态

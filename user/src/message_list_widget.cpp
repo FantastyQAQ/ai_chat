@@ -157,6 +157,7 @@ void MessageListWidget::scroll_to_bottom()
  * @brief       构建完成后持续对齐到底部，直到布局稳定或用户主动滚动
  *
  * @return      none
+ * @doxygen_sig_fp 4c7d531171486efe
  */
 void MessageListWidget::settle_scroll_to_bottom()
 {
@@ -195,9 +196,56 @@ void MessageListWidget::update_empty_state()
  */
 void MessageListWidget::set_messages(const QVector<llm::Message> &messages)
 {
+    // 增量复用条件：上一轮消息已全部构建完成，且新列表的前 oldCount 项 ID 与已渲染 ID 完全一致
+    // （纯尾部追加，如发送时连续追加 user+assistant 两条）。切换会话、删除、中间插入都会破坏前缀而全量重建。
+    bool can_append = (m_build_next == 0 && !m_build_timer.isActive()
+                       && !m_rendered_ids.isEmpty() && m_widgets.size() == m_rendered_ids.size()
+                       && messages.size() > m_rendered_ids.size());
+    if (can_append) {
+        for (int i = 0; i < m_rendered_ids.size(); ++i) {
+            if (messages.at(i).id != m_rendered_ids.at(i)
+                || m_widgets.at(i)->message().id != m_rendered_ids.at(i)) {
+                can_append = false;
+                break;
+            }
+        }
+    }
+
+    if (can_append) {
+        flush_updates();   // 先应用队列中未落盘的流式更新，避免与复用刷新冲突
+        const int old_count = m_rendered_ids.size();
+        for (int i = 0; i < old_count; ++i)
+            m_widgets.at(i)->set_index(i);
+        // 刷新最后一条已有消息（可能刚完成上一轮收尾），内容未变时 MessageWidget 内部会跳过
+        m_widgets.last()->set_message(messages.at(old_count - 1));
+
+        // 布局末尾是 stretch，新控件依次插到 stretch 前即可保持顺序
+        for (int i = old_count; i < messages.size(); ++i) {
+            MessageWidget *w = new MessageWidget(m_column);
+            w->set_index(i);
+            w->set_message(messages.at(i));
+            connect(w, &MessageWidget::retry_requested, this, &MessageListWidget::retry_requested);
+            connect(w, &MessageWidget::sources_requested, this, &MessageListWidget::sources_requested);
+            m_layout->insertWidget(m_layout->count() - 1, w);
+            w->show();
+            m_widgets.append(w);
+        }
+        m_rendered_ids.clear();
+        for (const llm::Message &msg : messages)
+            m_rendered_ids.append(msg.id);
+        rebuild_nav();
+        update_empty_state();
+        if (is_near_bottom() || m_scroll_bottom_pending)
+            scroll_to_bottom();
+        return;
+    }
+
     m_pending.clear();
     m_flush_timer.stop();
     m_build_timer.stop();
+    m_rendered_ids.clear();
+    for (const llm::Message &msg : messages)
+        m_rendered_ids.append(msg.id);
     m_user_slots.clear();
     m_nav->set_titles(QStringList());
     for (MessageWidget *w : m_widgets) {
