@@ -136,20 +136,6 @@ private slots:
      */
     void on_select_all_clicked();
     /**
-     * @brief       处理会话重命名请求
-     *
-     * @return      none
-     * @doxygen_sig_fp fcdf885e1e1984aa
-     */
-    void on_rename_clicked();
-    /**
-     * @brief       处理会话删除请求
-     *
-     * @return      none
-     * @doxygen_sig_fp 7874c06a8f5c6193
-     */
-    void on_delete_clicked();
-    /**
      * @brief       处理多选模式下的批量删除
      *
      * @return      none
@@ -235,9 +221,6 @@ private:
     QListWidget *m_list = nullptr;
     QToolButton *m_new_button = nullptr;
     QToolButton *m_select_button = nullptr;
-    QWidget *m_normal_footer = nullptr;
-    QToolButton *m_rename_button = nullptr;
-    QToolButton *m_delete_button = nullptr;
     QWidget *m_select_footer = nullptr;
     QLabel *m_select_count_label = nullptr;
     QToolButton *m_select_all_button = nullptr;

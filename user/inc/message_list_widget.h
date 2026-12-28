@@ -17,6 +17,7 @@
 
 #include "message_widget.h"
 
+#include <QHBoxLayout>
 #include <QMap>
 #include <QStringList>
 #include <QScrollArea>
@@ -78,6 +79,16 @@ signals:
      * @doxygen_sig_fp ce35dc20be1dbdfb
      */
     void sources_requested(int index, const QVector<llm::SourceItem> &sources);
+
+    /**
+     * @brief       信号：消息内容列在视口中的左边界或宽度变化
+     *
+     * @param[in]   {left} int 内容列左边界
+     * @param[in]   {width} int 内容列宽度
+     * @return      none
+     * @doxygen_sig_fp d64933c956365802
+     */
+    void content_layout_changed(int left, int width);
 
 private slots:
     /**
@@ -158,9 +169,28 @@ private:
      */
     void settle_scroll_to_bottom();
 
+    /**
+     * @brief       按视口宽度更新消息列外层左右留白
+     *
+     * @return      none
+     * @doxygen_sig_fp a397921130d34a98
+     */
+    void update_outer_margins();
+
+    /**
+     * @brief       消息列几何变化时向外发出最新的左边界与宽度
+     *
+     * @return      none
+     * @doxygen_sig_fp 48c4a21dcdfcc021
+     */
+    void emit_content_layout();
+
     QWidget *m_container = nullptr;
     QWidget *m_column = nullptr;
+    QHBoxLayout *m_outer_layout = nullptr;
     QVBoxLayout *m_layout = nullptr;
+    int m_last_emit_left = -1;   ///< 上次发出的内容列左边界，避免重复发信号
+    int m_last_emit_width = -1;  ///< 上次发出的内容列宽度
     QLabel *m_empty_label = nullptr;
     MessageNavBar *m_nav = nullptr;
     QVector<MessageWidget *> m_widgets;

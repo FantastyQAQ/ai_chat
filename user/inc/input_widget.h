@@ -33,6 +33,7 @@ class QDragEnterEvent;
 class QDropEvent;
 class QHBoxLayout;
 class QEvent;
+class QResizeEvent;
 
 /// 输入区：多行输入（Enter 发送 / Shift+Enter 换行）、附件卡片行、深度思考/联网搜索开关
 class InputWidget : public QWidget {
@@ -172,6 +173,16 @@ public:
      */
     void focus_input();
 
+    /**
+     * @brief       按消息内容列的左边界与宽度调整输入框位置
+     *
+     * @param[in]   {left} int 内容列左边界
+     * @param[in]   {width} int 内容列宽度
+     * @return      none
+     * @doxygen_sig_fp 03521fdf52da643a
+     */
+    void set_content_layout(int left, int width);
+
 signals:
     /**
      * @brief       信号：请求发送消息
@@ -277,6 +288,15 @@ protected:
      */
     void dropEvent(QDropEvent *event) override;
 
+    /**
+     * @brief       处理输入区窗口尺寸变化并重算外边距
+     *
+     * @param[in]   {event} QResizeEvent* 尺寸变化事件对象
+     * @return      none
+     * @doxygen_sig_fp eae49f7ec9f96b14
+     */
+    void resizeEvent(QResizeEvent *event) override;
+
 private slots:
     /**
      * @brief       处理发送按钮点击
@@ -324,6 +344,18 @@ private:
      */
     bool has_blocking_attachments() const;
 
+    /**
+     * @brief       更新输入框外层左右边距
+     *
+     * @return      none
+     * @doxygen_sig_fp a397921130d34a98
+     */
+    void update_outer_margins();
+
+    QHBoxLayout *m_outer_layout = nullptr;
+    QFrame *m_input_frame = nullptr;
+    int m_content_left = -1;     ///< 消息列左边界（-1 表示尚未同步）
+    int m_content_width = 0;     ///< 消息列实际宽度
     ChatInputEdit *m_edit = nullptr;
     QScrollArea *m_attachment_scroll = nullptr;
     QWidget *m_attachment_bar = nullptr;

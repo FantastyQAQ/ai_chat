@@ -22,6 +22,7 @@
 #include <QClipboard>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QAbstractItemView>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFocusEvent>
@@ -35,6 +36,7 @@
 #include <QLayoutItem>
 #include <QMimeData>
 #include <QPixmap>
+#include <QResizeEvent>
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QStyle>
@@ -43,6 +45,26 @@
 #include <QUrl>
 
 #include <functional>
+
+namespace {
+
+constexpr int kInputMaxWidth = 800;  // 输入框内容最大宽度，与消息列表 kColumnMaxWidth 保持一致
+
+/**
+ * @brief       返回输入框圆角容器的样式表（聚焦时边框变为高亮蓝）
+ *
+ * @param[in]   {focused} bool 输入框是否处于聚焦状态
+ * @return      QSS 样式字符串
+ * @doxygen_sig_fp e990b90e35e7300f
+ */
+QString input_frame_qss(bool focused)
+{
+    const QString border_color = focused ? QStringLiteral("#54aeff") : QStringLiteral("#d0d7de");
+    return QStringLiteral("QFrame#inputFrame{background:#ffffff;border:1px solid %1;border-radius:14px;}")
+        .arg(border_color);
+}
+
+} // namespace
 
 /// 自定义输入框：Enter 发送、Shift+Enter 换行、输入法组词时不发送、粘贴图片
 class ChatInputEdit : public QTextEdit {
@@ -61,7 +83,7 @@ public:
         setAcceptDrops(false);
         setPlaceholderText(QStringLiteral("输入消息，Enter 发送，Shift+Enter 换行"));
         setFrameShape(QFrame::NoFrame);
-        document()->setDocumentMargin(0);
+        document()->setDocumentMargin(2);
         setStyleSheet(QStringLiteral(
             "QTextEdit{background:transparent;border:none;color:#1f2328;font-size:14px;padding:2px 4px;}"));
     }
@@ -166,52 +188,52 @@ InputWidget::InputWidget(QWidget *parent)
     : QWidget(parent)
 {
     setAcceptDrops(true);
-    // 参考网页版：输入区与消息列同宽居中，整体更紧凑
-    QHBoxLayout *outer = new QHBoxLayout(this);
-    outer->setContentsMargins(24, 6, 24, 10);
-    outer->setSpacing(0);
-    outer->addStretch(1);
+    // 输入区不使用弹性 stretch，而由 update_outer_margins 直接设置精确左右外边距，与消息内容列逐像素对齐
+    m_outer_layout = new QHBoxLayout(this);
+    m_outer_layout->setSpacing(0);
+    m_outer_layout->setContentsMargins(24, 6, 24, 12);
 
     QWidget *content = new QWidget(this);
     content->setObjectName(QStringLiteral("inputContent"));
-    content->setMaximumWidth(776);
+    content->setMaximumWidth(kInputMaxWidth);
     content->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     QVBoxLayout *root = new QVBoxLayout(content);
     root->setContentsMargins(0, 0, 0, 0);
-    root->setSpacing(6);
-    outer->addWidget(content, 100);
-    outer->addStretch(1);
+    root->setSpacing(0);
+    m_outer_layout->addWidget(content);
+    update_outer_margins();
 
-    // 附件卡片行
-    m_attachment_scroll = new QScrollArea(content);
+    // 输入框圆角容器：内部从上到下依次为附件预览行、多行输入框、底部工具与发送行
+    QFrame *frame = new QFrame(content);
+    m_input_frame = frame;
+    frame->setObjectName(QStringLiteral("inputFrame"));
+    frame->setStyleSheet(input_frame_qss(false));
+    frame->installEventFilter(this);
+    QVBoxLayout *fl = new QVBoxLayout(frame);
+    fl->setContentsMargins(14, 10, 12, 10);
+    fl->setSpacing(6);
+
+    // 附件卡片行（位于输入框内部上方；高度 78 预留了横向滚动条空间，避免滚动条挤压卡片）
+    m_attachment_scroll = new QScrollArea(frame);
     m_attachment_scroll->setWidgetResizable(true);
     m_attachment_scroll->setFrameShape(QFrame::NoFrame);
     m_attachment_scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_attachment_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    m_attachment_scroll->setFixedHeight(74);
+    m_attachment_scroll->setFixedHeight(78);
     m_attachment_scroll->setStyleSheet(QStringLiteral("QScrollArea{background:transparent;border:none;}"));
     m_attachment_bar = new QWidget(m_attachment_scroll);
     m_attachment_bar->setStyleSheet(QStringLiteral("background:transparent;"));
     m_attachment_layout = new QHBoxLayout(m_attachment_bar);
-    m_attachment_layout->setContentsMargins(0, 0, 0, 0);
+    m_attachment_layout->setContentsMargins(0, 0, 0, 4);
     m_attachment_layout->setSpacing(8);
     m_attachment_layout->addStretch(1);
     m_attachment_scroll->setWidget(m_attachment_bar);
     m_attachment_scroll->setVisible(false);
-    root->addWidget(m_attachment_scroll);
-
-    // 输入框容器
-    QFrame *frame = new QFrame(content);
-    frame->setObjectName(QStringLiteral("inputFrame"));
-    frame->setStyleSheet(QStringLiteral(
-        "QFrame#inputFrame{background:#ffffff;border:1px solid #d0d7de;border-radius:20px;}"));
-    QVBoxLayout *fl = new QVBoxLayout(frame);
-    fl->setContentsMargins(12, 8, 10, 8);
-    fl->setSpacing(2);
+    fl->addWidget(m_attachment_scroll);
 
     m_edit = new ChatInputEdit(frame);
-    m_edit->setMinimumHeight(42);
-    m_edit->setFixedHeight(44);
+    m_edit->setMinimumHeight(38);
+    m_edit->setFixedHeight(38);
     m_edit->on_submit = [this]() { on_send_clicked(); };
     m_edit->on_image_pasted = [this](const QImage &img) { emit image_pasted(img); };
     connect(m_edit, &QTextEdit::textChanged, this, &InputWidget::on_text_changed);
@@ -219,18 +241,22 @@ InputWidget::InputWidget(QWidget *parent)
     fl->addWidget(m_edit);
 
     QHBoxLayout *controls = new QHBoxLayout();
-    controls->setContentsMargins(0, 0, 0, 0);
-    controls->setSpacing(4);
+    controls->setContentsMargins(0, 2, 0, 0);
+    controls->setSpacing(6);
 
+    // 工具按钮统一 28px 高、14px 圆角胶囊，与右侧发送按钮等高对齐；disabled 文字变淡便于识别不可用状态
     auto make_tool_button = [&](const QString &text) {
         QToolButton *b = new QToolButton(frame);
         b->setText(text);
         b->setCursor(Qt::PointingHandCursor);
         b->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        b->setFixedHeight(28);
         b->setStyleSheet(QStringLiteral(
-            "QToolButton{border:1px solid transparent;border-radius:13px;padding:3px 9px;color:#57606a;font-size:12px;}"
+            "QToolButton{border:1px solid transparent;border-radius:14px;padding:0 12px;color:#57606a;font-size:12px;background:transparent;}"
             "QToolButton:hover{background:#f3f4f6;}"
-            "QToolButton:checked{background:#ddf4ff;border-color:#54aeff;color:#0969da;}"));
+            "QToolButton:checked{background:#ddf4ff;border-color:#b6e3ff;color:#0969da;}"
+            "QToolButton:checked:hover{background:#d0ebff;}"
+            "QToolButton:disabled{color:#afb8c1;}"));
         return b;
     };
 
@@ -240,12 +266,21 @@ InputWidget::InputWidget(QWidget *parent)
 
     m_model_combo = new QComboBox(frame);
     m_model_combo->setCursor(Qt::PointingHandCursor);
-    m_model_combo->setMinimumWidth(120);
-    m_model_combo->setMaximumWidth(260);
+    m_model_combo->setMinimumWidth(175);
+    m_model_combo->setMaximumWidth(245);
+    m_model_combo->setFixedHeight(28);
+    // 按当前内容宽度自适应（受 175~245 上下限约束），既能完整显示常见模型名，又不会因超长模型名挤扁后面的开关
+    m_model_combo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    m_model_combo->view()->setTextElideMode(Qt::ElideRight);
     m_model_combo->setStyleSheet(QStringLiteral(
-        "QComboBox{border:1px solid transparent;border-radius:13px;padding:3px 8px;color:#57606a;font-size:12px;}"
-        "QComboBox:hover{background:#f3f4f6;}"));
+        "QComboBox{border:1px solid #e1e4e8;border-radius:14px;padding:0 6px 0 12px;color:#1f2328;font-size:12px;background:#f6f8fa;}"
+        "QComboBox:hover{background:#eef1f4;border-color:#d0d7de;}"
+        "QComboBox:disabled{color:#afb8c1;}"
+        "QComboBox::drop-down{border:none;width:20px;}"
+        "QComboBox QAbstractItemView{background:#ffffff;border:1px solid #d0d7de;border-radius:6px;padding:4px;"
+        "color:#1f2328;selection-background-color:#ddf4ff;selection-color:#0550ae;outline:none;}"));
     connect(m_model_combo, &QComboBox::currentIndexChanged, this, [this](int index) {
+        m_model_combo->setToolTip(m_model_combo->currentText());
         const QStringList parts = m_model_combo->itemData(index).toString().split(QLatin1Char('\n'));
         if (parts.size() == 2)
             emit model_changed(parts.at(0), parts.at(1));
@@ -267,7 +302,7 @@ InputWidget::InputWidget(QWidget *parent)
     m_send_button = new QPushButton(QStringLiteral("发送"), frame);
     m_send_button->setCursor(Qt::PointingHandCursor);
     m_send_button->setFixedHeight(28);
-    m_send_button->setMinimumWidth(64);
+    m_send_button->setMinimumWidth(68);
     m_send_button->setStyleSheet(QStringLiteral(
         "QPushButton{background:#0969da;color:#ffffff;border:none;border-radius:14px;padding:0 14px;font-size:13px;}"
         "QPushButton:hover{background:#0550ae;}"
@@ -280,7 +315,8 @@ InputWidget::InputWidget(QWidget *parent)
     fl->addLayout(controls);
     root->addWidget(frame);
 
-    m_send_button->setEnabled(false);
+    // 统一走一次文本变化处理，使初始高度与后续自适应公式完全一致，避免首字输入时高度跳动
+    on_text_changed();
 }
 
 /**
@@ -394,23 +430,23 @@ QWidget *InputWidget::make_attachment_card(const llm::MessageAttachment &att)
 {
     QFrame *card = new QFrame(m_attachment_bar);
     card->setObjectName(QStringLiteral("attachmentCard"));
-    card->setFixedHeight(70);
-    card->setMinimumWidth(200);
-    card->setMaximumWidth(280);
+    card->setFixedHeight(62);
+    card->setMinimumWidth(180);
+    card->setMaximumWidth(260);
     card->setStyleSheet(QStringLiteral(
-        "QFrame#attachmentCard{background:#f6f8fa;border:1px solid #d0d7de;border-radius:6px;}"));
+        "QFrame#attachmentCard{background:#f6f8fa;border:1px solid #d0d7de;border-radius:8px;}"));
     QHBoxLayout *hl = new QHBoxLayout(card);
-    hl->setContentsMargins(6, 6, 6, 6);
+    hl->setContentsMargins(8, 6, 6, 6);
     hl->setSpacing(8);
 
     QLabel *thumb = new QLabel(card);
-    thumb->setFixedSize(52, 52);
+    thumb->setFixedSize(42, 42);
     thumb->setAlignment(Qt::AlignCenter);
-    thumb->setStyleSheet(QStringLiteral("background:#ffffff;border:1px solid #d0d7de;border-radius:4px;color:#57606a;font-size:11px;"));
+    thumb->setStyleSheet(QStringLiteral("background:#ffffff;border:1px solid #d0d7de;border-radius:6px;color:#57606a;font-size:11px;"));
     if (att.isImage && !att.localPath.isEmpty()) {
         QPixmap pix(att.localPath);
         if (!pix.isNull())
-            thumb->setPixmap(pix.scaled(50, 50, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            thumb->setPixmap(pix.scaled(40, 40, Qt::KeepAspectRatio, Qt::SmoothTransformation));
         else
             thumb->setText(QStringLiteral("IMG"));
     } else {
@@ -427,7 +463,7 @@ QWidget *InputWidget::make_attachment_card(const llm::MessageAttachment &att)
     QLabel *name = new QLabel(att.name, card);
     name->setToolTip(att.name);
     QFontMetrics fm(name->font());
-    name->setText(fm.elidedText(att.name, Qt::ElideMiddle, 130));
+    name->setText(fm.elidedText(att.name, Qt::ElideMiddle, 110));
     name->setStyleSheet(QStringLiteral("color:#1f2328;font-size:12px;"));
     info->addWidget(name);
 
@@ -564,10 +600,12 @@ void InputWidget::set_model_choices(const QVector<ModelProvider> &providers, con
         if (m_model_combo->count() == 0) {
             m_model_combo->addItem(QStringLiteral("未配置模型"));
             m_model_combo->setEnabled(false);
+            m_model_combo->setToolTip(QStringLiteral("请先在「设置 → 模型」中添加可用模型"));
             return;
         }
         m_model_combo->setEnabled(true);
         m_model_combo->setCurrentIndex(current >= 0 ? current : 0);
+        m_model_combo->setToolTip(m_model_combo->currentText());
         fallback_to_first = (current < 0);
     }
 
@@ -712,10 +750,68 @@ void InputWidget::on_text_changed()
     const bool ok = has_content && !has_blocking_attachments();
     m_send_button->setEnabled(ok);
     if (m_edit) {
-        const int h = qBound(42, static_cast<int>(m_edit->document()->size().height()) + 16, 160);
+        // documentMargin(2) 上下共 4px + 余量 8px，单行高度稳定在 38px，与初始高度一致不跳动
+        const int h = qBound(38, static_cast<int>(m_edit->document()->size().height()) + 12, 160);
         if (m_edit->height() != h)
             m_edit->setFixedHeight(h);
     }
+}
+
+/**
+ * @brief       按消息内容列的左边界与宽度调整输入框位置
+ *
+ * @param[in]   {left} int 内容列左边界（相对聊天列）
+ * @param[in]   {width} int 内容列实际宽度
+ * @return      none
+ * @doxygen_sig_fp 6198eec8bf88edff
+ */
+void InputWidget::set_content_layout(int left, int width)
+{
+    m_content_left = left;
+    m_content_width = width;
+    update_outer_margins();
+}
+
+/**
+ * @brief       更新输入框外层左右边距
+ *
+ * @return      none
+ * @doxygen_sig_fp a57842a3f415fc67
+ */
+void InputWidget::update_outer_margins()
+{
+    int left = 24;
+    int right = 24;
+    if (m_content_left >= 0 && m_content_width > 0) {
+        // 同步模式：左外边距固定为 m_column->x()；右外边距补齐剩余宽度，
+        // 保证 m_outer_layout 内的可用宽度严格等于 m_content_width，与消息列逐像素对齐
+        left = m_content_left;
+        right = qMax(0, this->width() - left - m_content_width);
+    } else {
+        // 首帧尚未收到同步信号时，按与消息列表相同的外边距规则估算，避免初始位置跳变
+        const int vw = this->width();
+        if (vw - kInputMaxWidth >= 80) {
+            left = (vw - kInputMaxWidth) / 2;
+            right = vw - left - kInputMaxWidth;
+        } else {
+            left = 20;
+            right = 40;
+        }
+    }
+    m_outer_layout->setContentsMargins(left, 6, right, 12);
+}
+
+/**
+ * @brief       窗口尺寸变化时重算输入框外边距
+ *
+ * @param[in]   {event} QResizeEvent* 事件对象
+ * @return      none
+ * @doxygen_sig_fp ab08cdecee0f784f
+ */
+void InputWidget::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    update_outer_margins();
 }
 
 /**
@@ -745,6 +841,16 @@ void InputWidget::on_attach_clicked()
  */
 bool InputWidget::eventFilter(QObject *watched, QEvent *event)
 {
+    // 点击圆角框内部空白处（非按钮、非输入文字区）时把光标交给输入框
+    if (watched == m_input_frame && event->type() == QEvent::MouseButtonPress) {
+        m_edit->setFocus();
+        return false;
+    }
+    // 输入框聚焦状态切换时更新外框高亮色
+    if (watched == m_edit && (event->type() == QEvent::FocusIn || event->type() == QEvent::FocusOut)) {
+        if (m_input_frame)
+            m_input_frame->setStyleSheet(input_frame_qss(event->type() == QEvent::FocusIn));
+    }
     return QWidget::eventFilter(watched, event);
 }
 

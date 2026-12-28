@@ -17,6 +17,7 @@
 
 #include "llm/llm_types.h"
 
+#include <QFrame>
 #include <QLabel>
 #include <QTextBrowser>
 #include <QToolButton>
@@ -106,6 +107,15 @@ signals:
     void sources_requested(int index, const QVector<llm::SourceItem> &sources);
 
 protected:
+    /**
+     * @brief       监听正文与来源视口尺寸变化以同步文档宽度与高度
+     *
+     * @param[in]   {watched} QObject* 被监视对象
+     * @param[in]   {event} QEvent* 事件对象
+     * @return      事件是否已处理
+     * @doxygen_sig_fp d7c1ad4cf5081963
+     */
+    bool eventFilter(QObject *watched, QEvent *event) override;
     /**
      * @brief       处理控件尺寸变化事件
      *
@@ -220,6 +230,39 @@ private:
      */
     QString build_display_markdown(const llm::Message &message) const;
 
+    /**
+     * @brief       构建用于复制的纯 Markdown 正文
+     *
+     * @param[in]   {message} const llm::Message& 消息对象
+     * @return      不含引用链接与尾注的纯 Markdown 文本
+     * @doxygen_sig_fp caddf231b0c711b2
+     */
+    QString build_plain_markdown(const llm::Message &message) const;
+
+    /**
+     * @brief       按正文代码块位置复用并摆放右上角悬浮复制按钮
+     *
+     * @return      none
+     * @doxygen_sig_fp f20e8f3867e6d6f7
+     */
+    void update_code_copy_buttons();
+
+    /**
+     * @brief       销毁全部代码块悬浮复制按钮
+     *
+     * @return      none
+     * @doxygen_sig_fp 8a8db688f1baa023
+     */
+    void clear_code_copy_buttons();
+
+    /**
+     * @brief       按文本实际像素宽度与列宽更新用户气泡宽度
+     *
+     * @return      none
+     * @doxygen_sig_fp e8386eaed2c53496
+     */
+    void update_user_bubble_width();
+
     int m_index = -1;
     llm::Message m_message;
     QString m_role;
@@ -229,6 +272,8 @@ private:
     bool m_sources_expanded = false;
     QString m_last_thinking_text;  // 上次写入思考框的文本，未变化时跳过 setPlainText
     QString m_last_markdown;       // 上次写入正文的 Markdown，未变化时跳过 setMarkdown
+    QString m_last_copy_text;      // 当前「复制」按钮对应的纯 Markdown 正文
+    QVector<QToolButton *> m_code_copy_buttons;  // 代码块悬浮复制按钮（复用，避免流式刷新反复重建丢失点击）
 
     QVBoxLayout *m_root = nullptr;
     MarkdownHighlighter *m_highlighter = nullptr;
@@ -245,5 +290,9 @@ private:
     QWidget *m_error_bar = nullptr;
     QLabel *m_error_label = nullptr;
     QPushButton *m_retry_button = nullptr;
+    QFrame *m_user_bubble = nullptr; ///< 用户气泡外框（非用户消息或清理后为 nullptr）
+    QLabel *m_user_label = nullptr;  ///< 用户气泡正文标签
+    QWidget *m_footer_row = nullptr;
+    QToolButton *m_copy_button = nullptr;
     QLabel *m_meta_label = nullptr;
 };

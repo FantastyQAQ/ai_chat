@@ -26,8 +26,9 @@
 
 namespace {
 
-constexpr int kColumnMaxWidth = 840;   // 消息列宽上限，与 chat-demo 一致
-constexpr int kColumnPadding = 44;     // 列内左右留白，宽度不足时保持该留白
+constexpr int kColumnMaxWidth = 800;   // 消息内容列宽上限（输入框同步同一宽度，保证左右边缘严格对齐）
+constexpr int kOuterMinMargin = 20;    // 宽屏居中时的最小左右留白，窄屏时左侧也保持该留白
+constexpr int kNavRightReserve = 40;   // 窄屏时右侧预留空间（28px 导航刻度条 + 12px 间距），防止刻度压字
 constexpr int kHighlightOffset = 40;   // 滚动到问题顶部以下该距离内视为当前问题
 constexpr int kJumpGap = 18;           // 跳转后问题与视口顶部的间距
 constexpr int kBuildSliceMs = 12;      // 分批构建每轮最长耗时（毫秒），超过则让出事件循环
@@ -69,20 +70,21 @@ MessageListWidget::MessageListWidget(QWidget *parent)
     // 外层两侧弹性留白，中间为列宽受限的消息列
     m_container = new QWidget(this);
     m_container->setObjectName(QStringLiteral("messageContainer"));
-    QHBoxLayout *outer = new QHBoxLayout(m_container);
-    outer->setContentsMargins(0, 18, 0, 18);
-    outer->setSpacing(0);
-    outer->addStretch(1);
+    // 外层负责上下边距与居中弹性留白，列内边距保持为 0，使 m_column 宽度即为实际内容宽度
+    m_outer_layout = new QHBoxLayout(m_container);
+    m_outer_layout->setContentsMargins(kOuterMinMargin, 18, kNavRightReserve, 18);
+    m_outer_layout->setSpacing(0);
+    m_outer_layout->addStretch(1);
 
     m_column = new QWidget(m_container);
     m_column->setObjectName(QStringLiteral("messageColumn"));
     m_column->setMaximumWidth(kColumnMaxWidth);
-    outer->addWidget(m_column, 100);
-    outer->addStretch(1);
+    m_outer_layout->addWidget(m_column, 100);
+    m_outer_layout->addStretch(1);
 
     m_layout = new QVBoxLayout(m_column);
-    m_layout->setContentsMargins(kColumnPadding, 0, kColumnPadding, 0);
-    m_layout->setSpacing(18);
+    m_layout->setContentsMargins(0, 0, 0, 0);
+    m_layout->setSpacing(22);
 
     m_empty_label = new QLabel(QStringLiteral("开始新的对话\n在下方输入问题，或添加图片/文件附件"), m_column);
     m_empty_label->setAlignment(Qt::AlignCenter);
@@ -94,6 +96,8 @@ MessageListWidget::MessageListWidget(QWidget *parent)
 
     m_nav = new MessageNavBar(viewport());
     viewport()->installEventFilter(this);
+    m_column->installEventFilter(this);
+    update_outer_margins();
     connect(m_nav, &MessageNavBar::jump_requested, this, &MessageListWidget::scroll_to_user_message);
     connect(verticalScrollBar(), &QScrollBar::valueChanged, this, &MessageListWidget::update_nav_current);
 
@@ -380,12 +384,52 @@ bool MessageListWidget::eventFilter(QObject *watched, QEvent *event)
         if (event->type() == QEvent::Resize) {
             const QSize size = viewport()->size();
             m_nav->setGeometry(size.width() - MessageNavBar::kBarWidth, 0, MessageNavBar::kBarWidth, size.height());
+            // 视口变宽或变窄时先重算外边距，再同步一次内容列几何（布局触发的 Move/Resize 也会走下方分支去重）
+            update_outer_margins();
+            emit_content_layout();
         } else if (event->type() == QEvent::Wheel) {
             // 用户主动滚动滚轮时不再强制贴底
             m_scroll_bottom_pending = false;
         }
+    } else if (watched == m_column) {
+        // 列宽或左右弹性留白变化后立即通知输入区跟随，拖动分隔条时两边同步移动不滞后
+        if (event->type() == QEvent::Resize || event->type() == QEvent::Move)
+            emit_content_layout();
     }
     return QScrollArea::eventFilter(watched, event);
+}
+
+/**
+ * @brief       按视口宽度更新消息列外层左右留白
+ *
+ * @return      none
+ * @doxygen_sig_fp d1f3447f2ef1cccf
+ */
+void MessageListWidget::update_outer_margins()
+{
+    const int vw = viewport()->width();
+    // 视口足够宽时两侧对称留白、由 stretch 居中；窄窗口时左侧 20、右侧 40（右侧给问题导航刻度条让位）
+    const int right = (vw - kColumnMaxWidth >= 2 * kNavRightReserve) ? kOuterMinMargin : kNavRightReserve;
+    const QMargins target(kOuterMinMargin, 18, right, 18);
+    if (m_outer_layout->contentsMargins() != target)
+        m_outer_layout->setContentsMargins(target);
+}
+
+/**
+ * @brief       消息列几何变化时向外发出最新的左边界与宽度
+ *
+ * @return      none
+ * @doxygen_sig_fp 2ff041f3152e4a8b
+ */
+void MessageListWidget::emit_content_layout()
+{
+    const int left = m_column->geometry().x();
+    const int w = m_column->width();
+    if (w <= 0 || (left == m_last_emit_left && w == m_last_emit_width))
+        return;
+    m_last_emit_left = left;
+    m_last_emit_width = w;
+    emit content_layout_changed(left, w);
 }
 
 /**

@@ -19,14 +19,18 @@
 
 #include <QColor>
 #include <QDesktopServices>
+#include <QClipboard>
 #include <QFrame>
+#include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLayoutItem>
 #include <QPainter>
 #include <QPixmap>
+#include <QPointer>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QResizeEvent>
@@ -38,6 +42,7 @@
 #include <QTextDocument>
 #include <QTextFragment>
 #include <QTextFrame>
+#include <QTextOption>
 #include <QTextList>
 #include <QTextTable>
 #include <QTextTableFormat>
@@ -115,7 +120,12 @@ QToolButton *create_fold_toggle(QWidget *parent, const QString &name)
     toggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     toggle->setAutoRaise(true);
     toggle->setCursor(Qt::PointingHandCursor);
-    toggle->setStyleSheet(QStringLiteral("QToolButton{color:#57606a;border:none;padding:2px 0;font-size:13px;}"));
+    toggle->setStyleSheet(QStringLiteral(
+        "QToolButton{color:#57606a;background:#f6f8fa;border:none;border-radius:6px;"
+        "padding:4px 10px;font-size:12px;}"
+        "QToolButton:hover{background:#eef1f4;color:#1f2328;}"));
+    // 折叠标题按钮宽度只包住文字，避免在垂直布局里被拉成通栏长条
+    toggle->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
     toggle->setVisible(false);
     return toggle;
 }
@@ -215,6 +225,8 @@ void merge_range_format(QTextDocument *doc, int pos, int len, const QTextCharFor
 void style_table(QTextTable *table)
 {
     QTextTableFormat tf = table->format();
+    // 表格铺满正文可用宽度，与正文段落和代码块的左右边缘对齐
+    tf.setWidth(QTextLength(QTextLength::PercentageLength, 100));
     tf.setCellPadding(8);
     tf.setCellSpacing(0);
     tf.setBorderCollapse(true);
@@ -255,6 +267,12 @@ void style_content_document(QTextDocument *doc)
     if (!doc)
         return;
 
+    // 统一文档换行策略：优先单词边界换行，遇到超长英文标识符/路径/URL 也在任意字符处断行，防止长串撑出背景框
+    // 注意每次 setMarkdown 都可能重置默认选项，因此放在这里随正文格式化一起重设
+    QTextOption text_option = doc->defaultTextOption();
+    text_option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    doc->setDefaultTextOption(text_option);
+
     // 表格
     QList<QTextTable *> tables;
     QList<QTextFrame *> stack;
@@ -291,7 +309,12 @@ void style_content_document(QTextDocument *doc)
                 QTextBlock cb = blocks.at(k);
                 QTextBlockFormat bf = cb.blockFormat();
                 bf.setBackground(QColor(QStringLiteral("#f6f8fa")));
-                bf.setTopMargin(k == i ? 12 : 0);
+                // Qt 的 setMarkdown 会给围栏代码块打上 nonBreakableLines=true（不可折行），而水平滚动条已关闭，
+                // 会导致代码块内的长提示词整行冲出灰底与窗口；此处显式解除，让代码块内容在框内正常换行
+                bf.setNonBreakableLines(false);
+                // 代码块首行上方预留 28px 顶间距容纳右上角「复制」按钮；中间行上下边距为 0 使背景连成整块浅灰面板
+                // 注意此处不可改 ProportionalHeight 行高，否则行间 leading 不刷块背景会露出白缝
+                bf.setTopMargin(k == i ? 28 : 0);
                 bf.setBottomMargin(k == j ? 12 : 0);
                 bf.setLeftMargin(14);
                 bf.setRightMargin(14);
@@ -344,9 +367,9 @@ void style_content_document(QTextDocument *doc)
 
         const bool quote = bf.intProperty(QTextFormat::BlockQuoteLevel) > 0;
         const bool in_list = b.textList() != nullptr;
-        bf.setLineHeight(165, QTextBlockFormat::ProportionalHeight);
-        bf.setTopMargin(in_list ? 4 : 8);
-        bf.setBottomMargin(in_list ? 4 : 8);
+        bf.setLineHeight(158, QTextBlockFormat::ProportionalHeight);
+        bf.setTopMargin(in_list ? 3 : 6);
+        bf.setBottomMargin(in_list ? 3 : 6);
         if (quote) {
             bf.setLeftMargin(14);
             bf.setRightMargin(0);
@@ -371,7 +394,7 @@ void style_content_document(QTextDocument *doc)
             }
             QTextCharFormat ccf;
             ccf.setFontFamilies(QStringList() << code_family);
-            ccf.setProperty(QTextFormat::FontPixelSize, 14);
+            ccf.setProperty(QTextFormat::FontPixelSize, 13);
             ccf.setBackground(QColor(QStringLiteral("#eef1f4")));
             for (const auto &r : code_ranges)
                 merge_range_format(doc, r.first, r.second, ccf);
@@ -509,6 +532,7 @@ QVector<llm::SourceItem> MessageWidget::collect_sources(const llm::Message &mess
  */
 void MessageWidget::clear_widget()
 {
+    clear_code_copy_buttons();
     if (m_highlighter) {
         delete m_highlighter;
         m_highlighter = nullptr;
@@ -529,10 +553,15 @@ void MessageWidget::clear_widget()
     m_error_bar = nullptr;
     m_error_label = nullptr;
     m_retry_button = nullptr;
+    m_user_bubble = nullptr;
+    m_user_label = nullptr;
+    m_footer_row = nullptr;
+    m_copy_button = nullptr;
     m_meta_label = nullptr;
     // 控件子部件即将重建，清空内容缓存保证下次一定重新写入
     m_last_thinking_text.clear();
     m_last_markdown.clear();
+    m_last_copy_text.clear();
 }
 
 /**
@@ -574,14 +603,18 @@ void MessageWidget::build_user(const llm::Message &message)
     row_layout->addStretch(1);
 
     QFrame *bubble = new QFrame(row);
+    m_user_bubble = bubble;
     bubble->setObjectName(QStringLiteral("userBubble"));
-    bubble->setMaximumWidth(760);
+    bubble->setMaximumWidth(600);
+    // Minimum 策略配合 update_user_bubble_width 设定的最小宽度：既不拉满整列，也不被 wordWrap 的偏小 sizeHint 压成瘦高条
+    bubble->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Minimum);
     QVBoxLayout *bl = new QVBoxLayout(bubble);
     bl->setContentsMargins(14, 10, 14, 10);
     bl->setSpacing(6);
 
     if (!message.text.isEmpty()) {
         QLabel *label = new QLabel(message.text, bubble);
+        m_user_label = label;
         label->setWordWrap(true);
         label->setTextFormat(Qt::PlainText);
         label->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -615,6 +648,32 @@ void MessageWidget::build_user(const llm::Message &message)
 
     row_layout->addWidget(bubble);
     m_root->addWidget(row);
+    update_user_bubble_width();
+}
+
+/**
+ * @brief       按文本实际像素宽度与列宽更新用户气泡宽度
+ *
+ * @return      none
+ * @doxygen_sig_fp e57aef437ce94804
+ */
+void MessageWidget::update_user_bubble_width()
+{
+    if (!m_user_bubble || !m_user_label)
+        return;
+    // 气泡文本宽度上限取消息列宽的 78%（最大 560px），短句取实际最长行像素宽
+    const int max_text_w = (width() > 60) ? qMin(560, static_cast<int>(width() * 0.78)) : 480;
+    const QFontMetrics fm(m_user_label->font());
+    int longest = 0;
+    const QStringList lines = m_user_label->text().split(QLatin1Char('\n'));
+    for (const QString &line : lines)
+        longest = qMax(longest, fm.horizontalAdvance(line));
+    const int target = qMax(24, qMin(max_text_w, longest + 4));
+    if (m_user_label->minimumWidth() != target)
+        m_user_label->setMinimumWidth(target);
+    const int bubble_max = max_text_w + 28; // 28 = 左右内边距各 14
+    if (m_user_bubble->maximumWidth() != bubble_max)
+        m_user_bubble->setMaximumWidth(bubble_max);
 }
 
 /**
@@ -625,11 +684,30 @@ void MessageWidget::build_user(const llm::Message &message)
  */
 void MessageWidget::build_assistant()
 {
+    // 通栏简洁风：外层无卡片边框与内边距，直接左对齐铺满消息内容列
     QWidget *frame = new QWidget(this);
     frame->setObjectName(QStringLiteral("assistantFrame"));
+    frame->setAttribute(Qt::WA_StyledBackground, true);
     QVBoxLayout *fl = new QVBoxLayout(frame);
     fl->setContentsMargins(0, 0, 0, 0);
     fl->setSpacing(8);
+
+    // 顶部小标识行：应用图标 + 角色名，与用户右侧气泡形成清晰的视觉区分
+    QWidget *role_row = new QWidget(frame);
+    QHBoxLayout *rl = new QHBoxLayout(role_row);
+    rl->setContentsMargins(0, 0, 0, 2);
+    rl->setSpacing(8);
+    QLabel *icon_label = new QLabel(role_row);
+    icon_label->setFixedSize(20, 20);
+    icon_label->setAlignment(Qt::AlignCenter);
+    icon_label->setPixmap(QIcon(QStringLiteral(":/icon/app_256.ico")).pixmap(20, 20));
+    icon_label->setStyleSheet(QStringLiteral("background:transparent;border:none;"));
+    QLabel *role_label = new QLabel(QStringLiteral("AI 助手"), role_row);
+    role_label->setStyleSheet(QStringLiteral("color:#1f2328;font-size:13px;font-weight:600;"));
+    rl->addWidget(icon_label);
+    rl->addWidget(role_label);
+    rl->addStretch(1);
+    fl->addWidget(role_row);
 
     // 思考与工具步骤共用一个折叠块
     m_thinking_toggle = create_fold_toggle(frame, QStringLiteral("thinkingToggle"));
@@ -650,8 +728,8 @@ void MessageWidget::build_assistant()
     m_thinking_view->setFrameShape(QFrame::NoFrame);
     m_thinking_view->setMaximumHeight(200);
     m_thinking_view->setStyleSheet(QStringLiteral(
-        "QTextBrowser{background:#f6f8fa;color:#57606a;border-left:3px solid #d0d7de;"
-        "padding:8px 10px;font-size:13px;}"));
+        "QTextBrowser{background:#f6f8fa;color:#57606a;border:none;border-left:3px solid #d0d7de;"
+        "border-radius:4px;padding:8px 12px;font-size:13px;}"));
     {
         QFont thinking_font(QStringLiteral("Microsoft YaHei UI"));
         thinking_font.setPixelSize(13);
@@ -677,6 +755,10 @@ void MessageWidget::build_assistant()
     m_content->setOpenExternalLinks(false);
     m_content->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_content->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    // 锁定按控件宽度折行（WidgetWidth），防止 setMarkdown 后内部按内容 idealWidth 回缩文档 textWidth
+    m_content->setLineWrapMode(QTextEdit::WidgetWidth);
+    m_content->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    m_content->viewport()->installEventFilter(this);
     m_content->setStyleSheet(QStringLiteral(
         "QTextBrowser{background:transparent;border:none;color:#1f2328;}"));
     {
@@ -707,11 +789,14 @@ void MessageWidget::build_assistant()
     m_sources_view->setStyleSheet(QStringLiteral("QTextBrowser{background:transparent;border:none;}"));
     m_sources_view->document()->setDocumentMargin(2);
     connect(m_sources_view, &QTextBrowser::anchorClicked, this, &MessageWidget::on_sources_anchor_clicked);
+    m_sources_view->viewport()->installEventFilter(this);
     m_sources_view->setVisible(false);
     fl->addWidget(m_sources_view);
 
     // 错误条
     m_error_bar = new QWidget(frame);
+    // 裸 QWidget 默认不绘制 QSS 背景与边框，开启 WA_StyledBackground 让浅红错误底色真正生效
+    m_error_bar->setAttribute(Qt::WA_StyledBackground, true);
     QHBoxLayout *eb = new QHBoxLayout(m_error_bar);
     eb->setContentsMargins(8, 6, 8, 6);
     eb->setSpacing(8);
@@ -732,10 +817,46 @@ void MessageWidget::build_assistant()
     m_error_bar->setVisible(false);
     fl->addWidget(m_error_bar);
 
-    m_meta_label = new QLabel(frame);
+    // 底部轻量操作行：「复制」回复按钮 + 状态/token 元信息（两者都为空时整行隐藏，不留空白占位）
+    m_footer_row = new QWidget(frame);
+    QHBoxLayout *fbl = new QHBoxLayout(m_footer_row);
+    fbl->setContentsMargins(0, 0, 0, 0);
+    fbl->setSpacing(8);
+    m_copy_button = new QToolButton(m_footer_row);
+    m_copy_button->setText(QStringLiteral("复制"));
+    m_copy_button->setToolTip(QStringLiteral("复制回复正文（Markdown）"));
+    m_copy_button->setCursor(Qt::PointingHandCursor);
+    m_copy_button->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+    m_copy_button->setStyleSheet(QStringLiteral(
+        "QToolButton{background:transparent;border:1px solid transparent;border-radius:5px;"
+        "color:#57606a;font-size:12px;padding:3px 8px;}"
+        "QToolButton:hover{background:#f3f4f6;color:#0969da;}"));
+    m_copy_button->setVisible(false);
+    // context 绑定按钮自身：旧按钮销毁时连接立即断开，不会误改重建后的新按钮
+    QToolButton *copy_btn = m_copy_button;
+    connect(copy_btn, &QToolButton::clicked, copy_btn, [this, copy_btn]() {
+        if (m_last_copy_text.isEmpty())
+            return;
+        QGuiApplication::clipboard()->setText(m_last_copy_text);
+        const int seq = copy_btn->property("copySeq").toInt() + 1;
+        copy_btn->setProperty("copySeq", seq);
+        copy_btn->setText(QStringLiteral("已复制"));
+        // QPointer 防止 1.5s 内切换会话销毁控件后回调访问悬空指针；seq 保证连续点击按最后一次计时恢复
+        QPointer<QToolButton> guard(copy_btn);
+        QTimer::singleShot(1500, copy_btn, [guard, seq]() {
+            if (guard && guard->property("copySeq").toInt() == seq)
+                guard->setText(QStringLiteral("复制"));
+        });
+    });
+    fbl->addWidget(m_copy_button);
+
+    m_meta_label = new QLabel(m_footer_row);
     m_meta_label->setStyleSheet(QStringLiteral("color:#8c959f;font-size:11px;"));
     m_meta_label->setVisible(false);
-    fl->addWidget(m_meta_label);
+    fbl->addWidget(m_meta_label);
+    fbl->addStretch(1);
+    m_footer_row->setVisible(false);
+    fl->addWidget(m_footer_row);
 
     m_root->addWidget(frame);
 }
@@ -822,6 +943,10 @@ void MessageWidget::update_assistant(const llm::Message &message)
     m_meta_label->setText(meta.join(QStringLiteral(" · ")));
     m_meta_label->setVisible(!meta.isEmpty());
 
+    m_last_copy_text = build_plain_markdown(message);
+    m_copy_button->setVisible(!m_last_copy_text.trimmed().isEmpty());
+    m_footer_row->setVisible(m_copy_button->isVisible() || m_meta_label->isVisible());
+
     QTimer::singleShot(0, this, [this]() { adjust_heights(); });
 }
 
@@ -868,6 +993,131 @@ QString MessageWidget::build_display_markdown(const llm::Message &message) const
             md += QStringLiteral("\n\n来源：") + links.join(QStringLiteral(" "));
     }
     return md;
+}
+
+/**
+ * @brief       构建用于复制的纯 Markdown 正文
+ *
+ * @param[in]   {message} const llm::Message& 消息对象
+ * @return      纯文本 Markdown 字符串
+ * @doxygen_sig_fp cfe80f52132c71df
+ */
+QString MessageWidget::build_plain_markdown(const llm::Message &message) const
+{
+    QStringList parts;
+    for (const auto &b : message.blocks) {
+        if (b.type == QLatin1String("text") && !b.text.isEmpty())
+            parts << b.text;
+    }
+    return parts.join(QStringLiteral("\n\n"));
+}
+
+/**
+ * @brief       销毁全部代码块悬浮复制按钮
+ *
+ * @return      none
+ * @doxygen_sig_fp a7ee8088968ae521
+ */
+void MessageWidget::clear_code_copy_buttons()
+{
+    for (QToolButton *btn : m_code_copy_buttons) {
+        if (btn) {
+            btn->hide();
+            btn->deleteLater();
+        }
+    }
+    m_code_copy_buttons.clear();
+}
+
+/**
+ * @brief       根据正文代码块位置复用并摆放右上角悬浮「复制」按钮
+ *
+ * @return      none
+ * @doxygen_sig_fp c37dda21d3f74e47
+ */
+void MessageWidget::update_code_copy_buttons()
+{
+    if (!m_content || m_last_markdown.isEmpty()) {
+        for (QToolButton *btn : m_code_copy_buttons) {
+            if (btn)
+                btn->hide();
+        }
+        return;
+    }
+
+    // 扫描文档一遍，把 blockNumber 连续的代码块归为同一段，记录首块（用于定位）与拼接后的纯代码文本
+    struct CodeGroup {
+        QTextBlock first;
+        QString text;
+    };
+    QVector<CodeGroup> groups;
+    int last_end_block = -1;
+    for (QTextBlock b = m_content->document()->begin(); b.isValid(); b = b.next()) {
+        if (!MarkdownHighlighter::is_code_block(b))
+            continue;
+        if (!groups.isEmpty() && b.blockNumber() == last_end_block + 1) {
+            groups.last().text += QLatin1Char('\n') + b.text();
+        } else {
+            CodeGroup g;
+            g.first = b;
+            g.text = b.text();
+            groups.append(g);
+        }
+        last_end_block = b.blockNumber();
+    }
+
+    // 按分组数量复用已有按钮，不够时才新建，避免流式刷新重建按钮导致鼠标点击丢失
+    for (int i = 0; i < groups.size(); ++i) {
+        QToolButton *btn = nullptr;
+        if (i < m_code_copy_buttons.size()) {
+            btn = m_code_copy_buttons.at(i);
+        } else {
+            btn = new QToolButton(m_content->viewport());
+            btn->setObjectName(QStringLiteral("codeCopyButton"));
+            btn->setText(QStringLiteral("复制"));
+            btn->setToolTip(QStringLiteral("复制代码"));
+            btn->setCursor(Qt::PointingHandCursor);
+            btn->setFixedSize(48, 22);
+            btn->setStyleSheet(QStringLiteral(
+                "QToolButton{background:#ffffff;border:1px solid #d0d7de;border-radius:11px;"
+                "color:#57606a;font-size:11px;padding:0 6px;}"
+                "QToolButton:hover{background:#ddf4ff;border-color:#54aeff;color:#0969da;}"));
+            // 以 btn 自身作为 context：按钮销毁时连接自动断开
+            connect(btn, &QToolButton::clicked, btn, [btn]() {
+                const QString code = btn->property("codeText").toString();
+                if (code.isEmpty())
+                    return;
+                QGuiApplication::clipboard()->setText(code);
+                const int seq = btn->property("copySeq").toInt() + 1;
+                btn->setProperty("copySeq", seq);
+                btn->setText(QStringLiteral("已复制"));
+                QPointer<QToolButton> guard(btn);
+                QTimer::singleShot(1500, btn, [guard, seq]() {
+                    if (guard && guard->property("copySeq").toInt() == seq)
+                        guard->setText(QStringLiteral("复制"));
+                });
+            });
+            m_code_copy_buttons.append(btn);
+        }
+
+        btn->setProperty("codeText", groups.at(i).text);
+        // 代码块首行上方已预留 30px 顶间距，按钮放在首行文本顶边上方 6px 处，不会压住代码字符
+        const QRect line_rect = m_content->cursorRect(QTextCursor(groups.at(i).first));
+        const int btn_x = qMax(8, m_content->viewport()->width() - btn->width() - 20);
+        const int btn_y = line_rect.top() - btn->height() - 6;
+        const bool visible = isVisible() && btn_y + btn->height() > 0
+                             && btn_y < m_content->viewport()->height();
+        btn->setVisible(visible);
+        if (visible) {
+            btn->move(btn_x, btn_y);
+            btn->raise();
+        }
+    }
+
+    for (int i = groups.size(); i < m_code_copy_buttons.size(); ++i) {
+        if (m_code_copy_buttons.at(i))
+            m_code_copy_buttons.at(i)->hide();
+    }
 }
 
 /**
@@ -1043,6 +1293,8 @@ void MessageWidget::on_thinking_toggled(bool checked)
         m_thinking_toggle->setArrowType(checked ? Qt::DownArrow : Qt::RightArrow);
     if (m_process_body)
         m_process_body->setVisible(checked && m_has_process);
+    // 展开或收起后立即重算思考框高度，避免刚展开时残留 QTextBrowser 默认大尺寸空白
+    QTimer::singleShot(0, this, [this]() { adjust_heights(); });
 }
 
 /**
@@ -1101,22 +1353,57 @@ void MessageWidget::on_sources_anchor_clicked(const QUrl &url)
  */
 void MessageWidget::adjust_heights()
 {
+    // 思考框高度贴合文本内容（含上下各 8px padding 与少量余量），在 36~200px 之间自适应，避免一两行思考也占高灰框
+    if (m_thinking_view && m_thinking_view->isVisible()) {
+        const int w = m_thinking_view->viewport()->width();
+        if (w > 20) {
+            m_thinking_view->document()->setTextWidth(w);
+            const int th = qBound(36, static_cast<int>(m_thinking_view->document()->size().height()) + 24, 200);
+            if (m_thinking_view->height() != th)
+                m_thinking_view->setFixedHeight(th);
+        }
+    }
     if (m_content) {
         const int w = m_content->viewport()->width();
         if (w > 20) {
-            m_content->document()->setTextWidth(w);
-            const int h = static_cast<int>(m_content->document()->size().height()) + 8;
-            m_content->setFixedHeight(qBound(24, h, 30000));
+            QTextDocument *doc = m_content->document();
+            // textWidth 必须严格等于视口宽度，确保折行位置与灰底宽度铺满一致；高度留足余量防止最后一行底部被裁切
+            if (qAbs(doc->textWidth() - w) > 0.5)
+                doc->setTextWidth(w);
+            const int h = qBound(28, static_cast<int>(doc->size().height()) + 20, 30000);
+            if (m_content->height() != h)
+                m_content->setFixedHeight(h);
         }
     }
     if (m_sources_view && m_sources_view->isVisible()) {
         const int w = m_sources_view->viewport()->width();
         if (w > 20) {
             m_sources_view->document()->setTextWidth(w);
-            const int h = static_cast<int>(m_sources_view->document()->size().height()) + 8;
-            m_sources_view->setFixedHeight(qBound(24, h, 2000));
+            const int h = qBound(24, static_cast<int>(m_sources_view->document()->size().height()) + 20, 2000);
+            if (m_sources_view->height() != h)
+                m_sources_view->setFixedHeight(h);
         }
     }
+    update_code_copy_buttons();
+}
+
+/**
+ * @brief       监听正文或来源视口尺寸变化以同步文档宽度与高度
+ *
+ * @param[in]   {watched} QObject* 被监视对象
+ * @param[in]   {event} QEvent* 事件对象
+ * @return      是否已处理
+ * @doxygen_sig_fp 508e98f74d5fe42c
+ */
+bool MessageWidget::eventFilter(QObject *watched, QEvent *event)
+{
+    // 列宽/窗口宽度变化时立即同步文档 textWidth 并重算高度（setFixedHeight 有变化判断，高度稳定后自然终止不递归）
+    if (event->type() == QEvent::Resize
+        && ((m_content && watched == m_content->viewport())
+            || (m_sources_view && watched == m_sources_view->viewport()))) {
+        adjust_heights();
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 /**
@@ -1129,5 +1416,6 @@ void MessageWidget::adjust_heights()
 void MessageWidget::resizeEvent(QResizeEvent *event)
 {
     QWidget::resizeEvent(event);
+    update_user_bubble_width();
     QTimer::singleShot(0, this, [this]() { adjust_heights(); });
 }

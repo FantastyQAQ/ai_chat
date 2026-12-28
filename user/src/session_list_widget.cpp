@@ -109,8 +109,8 @@ SessionListWidget::SessionListWidget(QWidget *parent)
     : QWidget(parent)
 {
     setObjectName(QStringLiteral("sessionListPanel"));
-    setMinimumWidth(220);
-    setMaximumWidth(360);
+    setMinimumWidth(200);
+    setMaximumWidth(340);
 
     m_checked_icon = make_checkbox_icon(true);
     m_unchecked_icon = make_checkbox_icon(false);
@@ -118,17 +118,15 @@ SessionListWidget::SessionListWidget(QWidget *parent)
     m_blank_icon = make_blank_icon();
 
     QVBoxLayout *root = new QVBoxLayout(this);
-    root->setContentsMargins(10, 10, 10, 10);
-    root->setSpacing(8);
+    root->setContentsMargins(12, 12, 12, 10);
+    root->setSpacing(10);
 
-    const QString outline_style = QStringLiteral(
-        "QToolButton{border:1px solid #d0d7de;border-radius:6px;padding:3px 8px;background:#ffffff;color:#0969da;font-size:12px;}"
-        "QToolButton:hover{background:#f3f4f6;}");
-
+    // 第一行：轻量标题 + 弱化的多选切换，不再与新建按钮挤在同一行
     QHBoxLayout *header = new QHBoxLayout();
     header->setContentsMargins(0, 0, 0, 0);
+    header->setSpacing(4);
     QLabel *title = new QLabel(QStringLiteral("会话"), this);
-    title->setStyleSheet(QStringLiteral("color:#1f2328;font-size:15px;font-weight:600;"));
+    title->setStyleSheet(QStringLiteral("color:#57606a;font-size:13px;font-weight:600;padding-left:2px;"));
     header->addWidget(title);
     header->addStretch(1);
 
@@ -136,27 +134,41 @@ SessionListWidget::SessionListWidget(QWidget *parent)
     m_select_button->setText(QStringLiteral("多选"));
     m_select_button->setToolTip(QStringLiteral("批量选择会话"));
     m_select_button->setCursor(Qt::PointingHandCursor);
-    m_select_button->setStyleSheet(outline_style);
+    m_select_button->setCheckable(true);
+    m_select_button->setStyleSheet(QStringLiteral(
+        "QToolButton{border:none;border-radius:5px;padding:3px 8px;background:transparent;color:#57606a;font-size:12px;}"
+        "QToolButton:hover{background:#eaeef2;color:#1f2328;}"
+        "QToolButton:checked{background:#ddf4ff;color:#0969da;}"));
     connect(m_select_button, &QToolButton::clicked, this, &SessionListWidget::on_select_mode_clicked);
     header->addWidget(m_select_button);
-
-    m_new_button = new QToolButton(this);
-    m_new_button->setText(QStringLiteral("＋ 新建"));
-    m_new_button->setToolTip(QStringLiteral("新建会话"));
-    m_new_button->setCursor(Qt::PointingHandCursor);
-    m_new_button->setStyleSheet(outline_style);
-    connect(m_new_button, &QToolButton::clicked, this, &SessionListWidget::on_new_clicked);
-    header->addWidget(m_new_button);
     root->addLayout(header);
+
+    // 第二行：通栏主操作「新建会话」，最高频操作视觉最突出
+    m_new_button = new QToolButton(this);
+    m_new_button->setText(QStringLiteral("＋ 新建会话"));
+    m_new_button->setToolTip(QStringLiteral("新建会话 (Ctrl+N)"));
+    m_new_button->setCursor(Qt::PointingHandCursor);
+    m_new_button->setMinimumHeight(34);
+    m_new_button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_new_button->setStyleSheet(QStringLiteral(
+        "QToolButton{background:#0969da;color:#ffffff;border:none;border-radius:8px;font-size:13px;font-weight:600;}"
+        "QToolButton:hover{background:#0550ae;}"
+        "QToolButton:pressed{background:#033d8b;}"));
+    connect(m_new_button, &QToolButton::clicked, this, &SessionListWidget::on_new_clicked);
+    root->addWidget(m_new_button);
 
     m_list = new QListWidget(this);
     m_list->setObjectName(QStringLiteral("sessionList"));
     m_list->setFrameShape(QFrame::NoFrame);
     m_list->setStyleSheet(QStringLiteral(
         "QListWidget{background:transparent;border:none;outline:none;}"
-        "QListWidget::item{padding:8px 8px;border-radius:6px;color:#1f2328;}"
+        "QListWidget::item{padding:7px 8px;border-radius:6px;color:#1f2328;}"
         "QListWidget::item:hover{background:#eaeef2;}"
         "QListWidget::item:selected{background:#ddf4ff;color:#0550ae;}"));
+    // 会话标题一律以省略号截断，禁止出现横向滚动条破坏侧栏整洁
+    m_list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_list->setTextElideMode(Qt::ElideRight);
+    m_list->setWordWrap(false);
     m_list->setSelectionMode(QAbstractItemView::SingleSelection);
     m_list->setIconSize(QSize(kIconSize, kIconSize));
     m_list->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -170,28 +182,11 @@ SessionListWidget::SessionListWidget(QWidget *parent)
         "QToolButton{border:none;border-radius:5px;padding:4px 8px;color:#57606a;font-size:12px;}"
         "QToolButton:hover{background:#eaeef2;color:#1f2328;}");
 
-    // 普通模式底部：重命名、删除当前会话
-    m_normal_footer = new QWidget(this);
-    QHBoxLayout *footer = new QHBoxLayout(m_normal_footer);
-    footer->setContentsMargins(0, 0, 0, 0);
-    footer->setSpacing(6);
-    m_rename_button = new QToolButton(m_normal_footer);
-    m_rename_button->setText(QStringLiteral("重命名"));
-    m_rename_button->setCursor(Qt::PointingHandCursor);
-    m_rename_button->setStyleSheet(btn_style);
-    connect(m_rename_button, &QToolButton::clicked, this, &SessionListWidget::on_rename_clicked);
-    footer->addWidget(m_rename_button);
-    m_delete_button = new QToolButton(m_normal_footer);
-    m_delete_button->setText(QStringLiteral("删除"));
-    m_delete_button->setCursor(Qt::PointingHandCursor);
-    m_delete_button->setStyleSheet(btn_style);
-    connect(m_delete_button, &QToolButton::clicked, this, &SessionListWidget::on_delete_clicked);
-    footer->addWidget(m_delete_button);
-    footer->addStretch(1);
-    root->addWidget(m_normal_footer);
-
-    // 多选模式底部：已选数量、全选、批量删除
+    // 普通模式下的重命名、删除统一走右键菜单，底部不再常驻按钮栏；仅多选模式显示批量操作栏
     m_select_footer = new QWidget(this);
+    m_select_footer->setAttribute(Qt::WA_StyledBackground, true);
+    m_select_footer->setObjectName(QStringLiteral("sessionSelectFooter"));
+    m_select_footer->setStyleSheet(QStringLiteral("QWidget#sessionSelectFooter{border-top:1px solid #e1e4e8;padding-top:4px;}"));
     QHBoxLayout *select_footer = new QHBoxLayout(m_select_footer);
     select_footer->setContentsMargins(0, 0, 0, 0);
     select_footer->setSpacing(6);
@@ -248,9 +243,6 @@ void SessionListWidget::set_sessions(const QVector<SessionMeta> &sessions, const
         m_list->setCurrentItem(current_item);
     m_updating = false;
     refresh_item_icons();
-    const bool has_selection = m_list->currentItem() != nullptr;
-    m_rename_button->setEnabled(has_selection);
-    m_delete_button->setEnabled(has_selection);
     update_selection_state();
 }
 
@@ -321,11 +313,8 @@ void SessionListWidget::set_selecting(bool selecting)
 
     m_new_button->setVisible(!selecting);
     m_select_button->setText(selecting ? QStringLiteral("取消") : QStringLiteral("多选"));
-    m_normal_footer->setVisible(!selecting);
+    m_select_button->setChecked(selecting);
     m_select_footer->setVisible(selecting);
-    const bool has_selection = m_list->currentItem() != nullptr;
-    m_rename_button->setEnabled(has_selection);
-    m_delete_button->setEnabled(has_selection);
     refresh_item_icons();
     update_selection_state();
 }
@@ -374,9 +363,6 @@ void SessionListWidget::update_selection_state()
 void SessionListWidget::on_current_item_changed(QListWidgetItem *current, QListWidgetItem *previous)
 {
     Q_UNUSED(previous);
-    const bool has_selection = current != nullptr;
-    m_rename_button->setEnabled(has_selection);
-    m_delete_button->setEnabled(has_selection);
     if (m_updating || m_selecting || !current)
         return;
     const QString id = item_id(current);
@@ -466,38 +452,6 @@ bool SessionListWidget::confirm(const QString &text)
     const auto reply = QMessageBox::question(this, QStringLiteral("删除会话"), text,
                                              QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
     return reply == QMessageBox::Yes;
-}
-
-/**
- * @brief       处理会话重命名请求
- *
- * @return      none
- * @doxygen_sig_fp a74d0c3925587d12
- */
-void SessionListWidget::on_rename_clicked()
-{
-    QListWidgetItem *item = m_list->currentItem();
-    if (!item)
-        return;
-    request_rename(item_id(item), item->text());
-}
-
-/**
- * @brief       处理会话删除请求
- *
- * @return      none
- * @doxygen_sig_fp 2b2931e6b52b9a0a
- */
-void SessionListWidget::on_delete_clicked()
-{
-    QListWidgetItem *item = m_list->currentItem();
-    if (!item)
-        return;
-    const QString id = item_id(item);
-    if (id.isEmpty())
-        return;
-    if (confirm(QStringLiteral("确定要删除“%1”吗？此操作无法撤销。").arg(item->text())))
-        emit delete_requested(QStringList{id});
 }
 
 /**

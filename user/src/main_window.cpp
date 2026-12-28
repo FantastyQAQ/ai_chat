@@ -26,18 +26,90 @@
 #include <QAction>
 #include <QApplication>
 #include <QCloseEvent>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QPainter>
+#include <QPixmap>
 #include <QProcess>
+#include <QResizeEvent>
 #include <QStatusBar>
 #include <QTimer>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidget>
 
 #include <algorithm>
+
+namespace {
+
+/**
+ * @brief       绘制会话栏开关图标（圆角面板轮廓 + 左侧分隔线）
+ *
+ * @return      16x16 图标
+ * @doxygen_sig_fp 4be3cc396be7f214
+ */
+QIcon make_sidebar_icon()
+{
+    QPixmap pix(16, 16);
+    pix.fill(Qt::transparent);
+    QPainter painter(&pix);
+    painter.setRenderHint(QPainter::Antialiasing);
+    const QColor color(QStringLiteral("#57606a"));
+    painter.setPen(QPen(color, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRoundedRect(QRectF(1.5, 2.5, 13, 11), 2, 2);
+    painter.drawLine(QPointF(5.5, 4.2), QPointF(5.5, 11.8));
+    return QIcon(pix);
+}
+
+} // namespace
+
+/**
+ * @brief       设置完整标题文本并刷新省略显示与提示
+ *
+ * @param[in]   {text} const QString& 完整标题文本
+ * @return      none
+ * @doxygen_sig_fp 7beffb4b80abf446
+ */
+void ElidedLabel::set_full_text(const QString &text)
+{
+    m_full_text = text;
+    setToolTip(text);
+    update_elide();
+}
+
+/**
+ * @brief       尺寸变化时重新按可用宽度截断文本
+ *
+ * @param[in]   {event} QResizeEvent* 尺寸变化事件对象
+ * @return      none
+ * @doxygen_sig_fp 271fcc6aa8185f44
+ */
+void ElidedLabel::resizeEvent(QResizeEvent *event)
+{
+    QLabel::resizeEvent(event);
+    update_elide();
+}
+
+/**
+ * @brief       按当前宽度生成省略文本且避免重复 setText
+ *
+ * @return      none
+ * @doxygen_sig_fp b2f1dc7d72a389ea
+ */
+void ElidedLabel::update_elide()
+{
+    const int w = width() - 4;
+    const QString shown = w > 10
+        ? fontMetrics().elidedText(m_full_text, Qt::ElideRight, w)
+        : m_full_text;
+    if (QLabel::text() != shown)
+        QLabel::setText(shown);
+}
 
 /**
  * @brief       构造主窗口并初始化界面
@@ -117,14 +189,15 @@ void MainWindow::setup_ui()
 
     m_main_splitter = new QSplitter(Qt::Horizontal, central);
     m_main_splitter->setObjectName(QStringLiteral("mainSplitter"));
-    m_main_splitter->setHandleWidth(1);
+    // 2px 分隔条配合悬停变色，比 1px 更容易点中拖动
+    m_main_splitter->setHandleWidth(2);
     m_main_splitter->setChildrenCollapsible(false);
 
     m_session_list = new SessionListWidget(m_main_splitter);
     m_main_splitter->addWidget(m_session_list);
 
     m_right_splitter = new QSplitter(Qt::Horizontal, m_main_splitter);
-    m_right_splitter->setHandleWidth(1);
+    m_right_splitter->setHandleWidth(2);
     m_right_splitter->setChildrenCollapsible(false);
     m_main_splitter->addWidget(m_right_splitter);
     m_main_splitter->setStretchFactor(0, 0);
@@ -136,12 +209,64 @@ void MainWindow::setup_ui()
     chat_layout->setContentsMargins(0, 0, 0, 0);
     chat_layout->setSpacing(0);
 
+    // 聊天区顶栏：左侧会话栏开关 + 当前会话标题，右侧新建会话与设置入口
+    // 解决此前侧栏折叠后界面无可见按钮可展开、设置入口深藏菜单的问题
+    QWidget *header = new QWidget(chat_column);
+    header->setObjectName(QStringLiteral("chatHeader"));
+    header->setAttribute(Qt::WA_StyledBackground, true);
+    header->setFixedHeight(48);
+    QHBoxLayout *header_layout = new QHBoxLayout(header);
+    header_layout->setContentsMargins(12, 0, 12, 0);
+    header_layout->setSpacing(8);
+
+    m_sidebar_button = new QToolButton(header);
+    m_sidebar_button->setObjectName(QStringLiteral("sidebarToggleButton"));
+    m_sidebar_button->setIcon(make_sidebar_icon());
+    m_sidebar_button->setIconSize(QSize(16, 16));
+    m_sidebar_button->setFixedSize(32, 32);
+    m_sidebar_button->setCursor(Qt::PointingHandCursor);
+    m_sidebar_button->setToolTip(QStringLiteral("显示 / 隐藏会话列表 (Ctrl+B)"));
+    m_sidebar_button->setStyleSheet(QStringLiteral(
+        "QToolButton{border:none;border-radius:6px;background:transparent;}"
+        "QToolButton:hover{background:#f3f4f6;}"));
+    header_layout->addWidget(m_sidebar_button);
+
+    m_header_title = new ElidedLabel(header);
+    m_header_title->setStyleSheet(QStringLiteral("color:#1f2328;font-size:14px;font-weight:600;background:transparent;"));
+    m_header_title->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    m_header_title->setMinimumWidth(60);
+    m_header_title->set_full_text(QStringLiteral("新对话"));
+    header_layout->addWidget(m_header_title, 1);
+
+    QToolButton *header_new_btn = new QToolButton(header);
+    header_new_btn->setText(QStringLiteral("＋ 新建"));
+    header_new_btn->setToolTip(QStringLiteral("新建会话 (Ctrl+N)"));
+    header_new_btn->setCursor(Qt::PointingHandCursor);
+    header_new_btn->setFixedHeight(30);
+    header_new_btn->setStyleSheet(QStringLiteral(
+        "QToolButton{border:1px solid #d0d7de;border-radius:15px;padding:0 12px;background:#ffffff;color:#1f2328;font-size:12px;}"
+        "QToolButton:hover{background:#f6f8fa;border-color:#afb8c1;}"));
+    connect(header_new_btn, &QToolButton::clicked, this, &MainWindow::on_new_session);
+    header_layout->addWidget(header_new_btn);
+
+    QToolButton *header_settings_btn = new QToolButton(header);
+    header_settings_btn->setText(QStringLiteral("设置"));
+    header_settings_btn->setToolTip(QStringLiteral("打开设置 (Ctrl+,)"));
+    header_settings_btn->setCursor(Qt::PointingHandCursor);
+    header_settings_btn->setFixedHeight(30);
+    header_settings_btn->setStyleSheet(QStringLiteral(
+        "QToolButton{border:none;border-radius:15px;padding:0 12px;background:transparent;color:#57606a;font-size:12px;}"
+        "QToolButton:hover{background:#f3f4f6;color:#1f2328;}"));
+    connect(header_settings_btn, &QToolButton::clicked, this, &MainWindow::on_open_settings);
+    header_layout->addWidget(header_settings_btn);
+    chat_layout->addWidget(header);
+
     m_api_banner = new QLabel(chat_column);
     m_api_banner->setObjectName(QStringLiteral("apiBanner"));
-    m_api_banner->setText(QStringLiteral("尚未设置 API Key，请点击菜单「文件 → 设置」配置后再开始对话。"));
+    m_api_banner->setText(QStringLiteral("尚未设置 API Key，请点击右上角「设置」完成配置后再开始对话。"));
     m_api_banner->setAlignment(Qt::AlignCenter);
     m_api_banner->setStyleSheet(QStringLiteral(
-        "QLabel#apiBanner{background:#fff8c5;color:#7d4e00;border-bottom:1px solid #d4a72c;padding:6px 10px;font-size:12px;}"));
+        "QLabel#apiBanner{background:#fff8e6;color:#9a6700;border-bottom:1px solid #f0d48a;padding:6px 12px;font-size:12px;}"));
     m_api_banner->setVisible(false);
     chat_layout->addWidget(m_api_banner);
 
@@ -162,8 +287,10 @@ void MainWindow::setup_ui()
 
     root->addWidget(m_main_splitter);
     setCentralWidget(central);
-    m_main_splitter->setSizes(QList<int>() << 250 << 900);
+    m_main_splitter->setSizes(QList<int>() << 240 << 880);
 
+    statusBar()->setSizeGripEnabled(false);
+    statusBar()->setFixedHeight(25);
     statusBar()->showMessage(QStringLiteral("就绪"));
 
     // 会话列表
@@ -188,6 +315,8 @@ void MainWindow::setup_ui()
     // 消息列表
     connect(m_message_list, &MessageListWidget::retry_requested, this, &MainWindow::on_retry_requested);
     connect(m_message_list, &MessageListWidget::sources_requested, this, &MainWindow::on_sources_requested);
+    // 输入框跟随消息内容列的实际左边界与宽度变化，保证上下左右边缘严格对齐
+    connect(m_message_list, &MessageListWidget::content_layout_changed, m_input, &InputWidget::set_content_layout);
 
     // 来源面板
     connect(m_search_panel, &SearchPanel::close_requested, this, &MainWindow::on_search_panel_close);
@@ -214,11 +343,13 @@ void MainWindow::setup_menu()
     connect(quit_act, &QAction::triggered, this, &QWidget::close);
 
     QMenu *view_menu = menuBar()->addMenu(QStringLiteral("视图(&V)"));
-    QAction *toggle_act = view_menu->addAction(QStringLiteral("显示会话列表(&B)"));
-    toggle_act->setCheckable(true);
-    toggle_act->setShortcut(QKeySequence(QStringLiteral("Ctrl+B")));
-    toggle_act->setChecked(!m_settings->sider_collapsed());
-    connect(toggle_act, &QAction::toggled, this, &MainWindow::on_toggle_sessions);
+    m_toggle_sessions_action = view_menu->addAction(QStringLiteral("显示会话列表(&B)"));
+    m_toggle_sessions_action->setCheckable(true);
+    m_toggle_sessions_action->setShortcut(QKeySequence(QStringLiteral("Ctrl+B")));
+    m_toggle_sessions_action->setChecked(!m_settings->sider_collapsed());
+    connect(m_toggle_sessions_action, &QAction::toggled, this, &MainWindow::on_toggle_sessions);
+    // 顶栏侧栏按钮统一转发给同一个 checkable Action，保证菜单勾选、Ctrl+B、顶栏按钮三处状态一致且不重复执行
+    connect(m_sidebar_button, &QToolButton::clicked, m_toggle_sessions_action, &QAction::trigger);
 
     QMenu *help_menu = menuBar()->addMenu(QStringLiteral("帮助(&H)"));
     QAction *online_update_act = help_menu->addAction(QStringLiteral("在线更新(&U)..."));
@@ -242,13 +373,22 @@ void MainWindow::apply_style()
         "QMainWindow{background:#ffffff;}"
         "QWidget#centralRoot{background:#ffffff;}"
         "QWidget#chatColumn{background:#ffffff;}"
+        "QWidget#chatHeader{background:#ffffff;border-bottom:1px solid #eaeef2;}"
         "QWidget#sessionListPanel{background:#f6f8fa;}"
         "QScrollArea#messageList{background:#ffffff;}"
         "QWidget#messageContainer{background:#ffffff;}"
-        "QFrame#assistantFrame{background:#ffffff;border:1px solid #eaeef2;border-radius:8px;}"
-        "QFrame#userBubble{background:#ddf4ff;border:1px solid #b6e3ff;border-radius:10px;}"
-        "QSplitter::handle{background:#d0d7de;}"
-        "QStatusBar{background:#f6f8fa;color:#57606a;border-top:1px solid #d0d7de;}"
+        "QWidget#assistantFrame{background:transparent;border:none;}"
+        "QFrame#userBubble{background:#ddf4ff;border:none;border-radius:12px;}"
+        "QMenuBar{background:#ffffff;border-bottom:1px solid #eaeef2;padding:2px 4px;}"
+        "QMenuBar::item{background:transparent;padding:4px 10px;border-radius:4px;color:#1f2328;}"
+        "QMenuBar::item:selected,QMenuBar::item:pressed{background:#f3f4f6;}"
+        "QMenu{background:#ffffff;border:1px solid #d0d7de;border-radius:6px;padding:4px;}"
+        "QMenu::item{padding:5px 24px 5px 20px;border-radius:4px;color:#1f2328;}"
+        "QMenu::item:selected{background:#ddf4ff;color:#0550ae;}"
+        "QMenu::separator{height:1px;background:#eaeef2;margin:4px 8px;}"
+        "QSplitter::handle{background:#eaeef2;}"
+        "QSplitter::handle:hover{background:#b6e3ff;}"
+        "QStatusBar{background:#f6f8fa;color:#57606a;border-top:1px solid #eaeef2;font-size:12px;}"
         "QScrollBar:vertical{background:transparent;width:10px;margin:2px;}"
         "QScrollBar::handle:vertical{background:#d0d7de;border-radius:4px;min-height:24px;}"
         "QScrollBar::handle:vertical:hover{background:#afb8c1;}"
@@ -271,6 +411,23 @@ void MainWindow::update_window_title()
         setWindowTitle(QString::fromLatin1(APP_FULL_TITLE));
     else
         setWindowTitle(QStringLiteral("%1 - %2").arg(title, QString::fromLatin1(APP_FULL_TITLE)));
+    update_header_title();
+}
+
+/**
+ * @brief       更新聊天顶栏中显示的当前会话标题
+ *
+ * @return      none
+ * @doxygen_sig_fp ef1fb29c74d834ad
+ */
+void MainWindow::update_header_title()
+{
+    if (!m_header_title)
+        return;
+    QString title = m_controller->current_session().title.trimmed();
+    if (title.isEmpty())
+        title = QStringLiteral("新对话");
+    m_header_title->set_full_text(title);
 }
 
 /**
@@ -883,6 +1040,11 @@ void MainWindow::on_toggle_sessions(bool checked)
 {
     m_session_list->setVisible(checked);
     m_settings->set_sider_collapsed(!checked);
+    // 折叠状态下保存的 splitter 尺寸可能把侧栏宽度记为 0，重新展开时若宽度过小则兜底恢复默认宽度 240
+    if (checked && m_session_list->width() < 200) {
+        const int total = m_main_splitter->width();
+        m_main_splitter->setSizes(QList<int>() << 240 << qMax(0, total - 240));
+    }
 }
 
 /**

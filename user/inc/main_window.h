@@ -28,7 +28,43 @@
 #include <QMainWindow>
 #include <QSplitter>
 
-/// 主窗口：左侧会话列表，右侧聊天区（消息列表 + 输入区）与来源抽屉
+class QAction;
+class QToolButton;
+class QResizeEvent;
+
+/// 单行省略标签：保存完整文本并按当前可用宽度显示省略号截断版本
+class ElidedLabel : public QLabel {
+public:
+    using QLabel::QLabel;
+    /**
+     * @brief       设置完整标题并按当前宽度刷新省略显示
+     *
+     * @param[in]   {text} const QString& 完整标题文本
+     * @return      none
+     * @doxygen_sig_fp 103c019411492e50
+     */
+    void set_full_text(const QString &text);
+protected:
+    /**
+     * @brief       处理尺寸变化事件并重新按可用宽度截断文本
+     *
+     * @param[in]   {event} QResizeEvent* 尺寸变化事件对象
+     * @return      none
+     * @doxygen_sig_fp eae49f7ec9f96b14
+     */
+    void resizeEvent(QResizeEvent *event) override;
+private:
+    /**
+     * @brief       按当前控件宽度更新省略号文本
+     *
+     * @return      none
+     * @doxygen_sig_fp 236ad40462fb581d
+     */
+    void update_elide();
+    QString m_full_text;
+};
+
+/// 主窗口：左侧会话列表，右侧聊天区（顶栏 + 消息列表 + 输入区）与来源抽屉
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
@@ -384,6 +420,14 @@ private:
      * @doxygen_sig_fp 635ea5a1779354cd
      */
     void update_window_title();
+
+    /**
+     * @brief       更新聊天顶栏中显示的当前会话标题
+     *
+     * @return      none
+     * @doxygen_sig_fp c8d533601c435ca6
+     */
+    void update_header_title();
     /**
      * @brief       刷新 API Key 缺失提示条
      *
@@ -419,6 +463,9 @@ private:
     QSplitter *m_main_splitter = nullptr;
     QSplitter *m_right_splitter = nullptr;
     QLabel *m_api_banner = nullptr;
+    ElidedLabel *m_header_title = nullptr;      ///< 聊天顶栏当前会话标题
+    QToolButton *m_sidebar_button = nullptr;    ///< 顶栏左侧会话栏开关按钮
+    QAction *m_toggle_sessions_action = nullptr; ///< 「显示会话列表」动作（菜单与顶栏按钮共用勾选状态）
     QWidget *m_updateNotesWnd = nullptr; ///< 更新说明窗口（WA_DeleteOnClose）
     bool m_switching_session = false;
 };
