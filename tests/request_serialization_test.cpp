@@ -15,10 +15,16 @@
  */
 #include "llm/deepseek_adapter.h"
 
+#include "model_provider.h"
+
 #include <QDate>
+#include <QDir>
+#include <QFile>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QTemporaryDir>
 #include <QtTest/QtTest>
 
 namespace {
@@ -97,7 +103,140 @@ private slots:
      * @doxygen_sig_fp 37f817641caaa261
      */
     void deepseek_v4_pro_omits_unsupported_extensions();
+    /**
+     * @brief       测试非 DeepSeek 协议把图片附件以 base64 内容块内联发送
+     *
+     * @return      none
+     * @doxygen_sig_fp 6e9e4630cc093bd1
+     */
+    void plain_messages_inline_images();
 };
+
+/**
+ * @brief       测试非 DeepSeek 协议把图片附件以 base64 内容块内联发送
+ *
+ * 参考 deepseek-harness pi-ai：openai-completions 生成 image_url data URI，
+ * anthropic-messages 生成 base64 image source；文本与图片共用一个用户消息内容块数组。
+ *
+ * @return      none
+ * @doxygen_sig_fp 191557fdf7a552d4
+ */
+void RequestSerializationTest::plain_messages_inline_images()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString image_path = QDir(dir.path()).filePath(QStringLiteral("pic.png"));
+    QImage image(4, 4, QImage::Format_RGB32);
+    image.fill(QColor(255, 0, 0));
+    QVERIFY(image.save(image_path, "PNG"));
+    QFile image_file(image_path);
+    QVERIFY(image_file.open(QIODevice::ReadOnly));
+    const QByteArray image_bytes = image_file.readAll();
+    image_file.close();
+
+    llm::MessageAttachment img;
+    img.id = QStringLiteral("img1");
+    img.name = QStringLiteral("pic.png");
+    img.isImage = true;
+    img.mime = QStringLiteral("image/png");
+    img.localPath = image_path;
+    img.uploadState = QStringLiteral("ready");
+
+    llm::Message current;
+    current.role = QStringLiteral("user");
+    current.text = QStringLiteral("看图");
+    current.attachments.append(img);
+
+    // openai-completions：image_url data URI + 文本块
+    const QJsonArray openai_messages = DeepSeekAdapter::build_plain_messages(
+        {}, current, QString::fromLatin1(protocol::kOpenAiCompletions));
+    QCOMPARE(openai_messages.size(), 1);
+    const QJsonObject openai_user = openai_messages.at(0).toObject();
+    QCOMPARE(openai_user.value(QStringLiteral("role")).toString(), QStringLiteral("user"));
+    const QJsonArray openai_blocks = openai_user.value(QStringLiteral("content")).toArray();
+    QCOMPARE(openai_blocks.size(), 2);
+    const QJsonObject openai_image = openai_blocks.at(0).toObject();
+    QCOMPARE(openai_image.value(QStringLiteral("type")).toString(), QStringLiteral("image_url"));
+    const QString data_url = openai_image.value(QStringLiteral("image_url")).toObject()
+                                 .value(QStringLiteral("url")).toString();
+    const QString prefix = QStringLiteral("data:image/png;base64,");
+    QVERIFY(data_url.startsWith(prefix));
+    QCOMPARE(QByteArray::fromBase64(data_url.mid(prefix.size()).toLatin1()), image_bytes);
+    QCOMPARE(openai_blocks.at(1).toObject().value(QStringLiteral("type")).toString(), QStringLiteral("text"));
+    QCOMPARE(openai_blocks.at(1).toObject().value(QStringLiteral("text")).toString(), QStringLiteral("看图"));
+
+    // anthropic-messages：base64 image source + 文本块
+    const QJsonArray anthropic_messages = DeepSeekAdapter::build_plain_messages(
+        {}, current, QString::fromLatin1(protocol::kAnthropicMessages));
+    const QJsonArray anthropic_blocks = anthropic_messages.at(0).toObject()
+                                            .value(QStringLiteral("content")).toArray();
+    QCOMPARE(anthropic_blocks.size(), 2);
+    const QJsonObject anthropic_image = anthropic_blocks.at(0).toObject();
+    QCOMPARE(anthropic_image.value(QStringLiteral("type")).toString(), QStringLiteral("image"));
+    const QJsonObject source = anthropic_image.value(QStringLiteral("source")).toObject();
+    QCOMPARE(source.value(QStringLiteral("type")).toString(), QStringLiteral("base64"));
+    QCOMPARE(source.value(QStringLiteral("media_type")).toString(), QStringLiteral("image/png"));
+    QCOMPARE(QByteArray::fromBase64(source.value(QStringLiteral("data")).toString().toLatin1()), image_bytes);
+    QCOMPARE(anthropic_blocks.at(1).toObject().value(QStringLiteral("text")).toString(), QStringLiteral("看图"));
+    // 内联 base64 图片块不应误判为需要 files-api beta 头的 DeepSeek 文件块
+    QVERIFY(!DeepSeekAdapter::has_file_blocks(openai_messages));
+    QVERIFY(!DeepSeekAdapter::has_file_blocks(anthropic_messages));
+
+    // 非图片附件不进入内联消息；无图片时仍回退为纯文本字符串
+    llm::Message doc_only;
+    doc_only.role = QStringLiteral("user");
+    doc_only.text = QStringLiteral("看文档");
+    llm::MessageAttachment doc;
+    doc.id = QStringLiteral("doc1");
+    doc.name = QStringLiteral("doc.txt");
+    doc.isImage = false;
+    doc.localPath = image_path;
+    doc_only.attachments.append(doc);
+    const QJsonArray doc_messages = DeepSeekAdapter::build_plain_messages(
+        {}, doc_only, QString::fromLatin1(protocol::kOpenAiCompletions));
+    QCOMPARE(doc_messages.at(0).toObject().value(QStringLiteral("content")).toString(), QStringLiteral("看文档"));
+
+    // 历史中带图片的提问同样回放，助手回复保持纯文本
+    llm::Message answer;
+    answer.role = QStringLiteral("assistant");
+    answer.status = QStringLiteral("done");
+    llm::MessageBlock text_block;
+    text_block.type = QStringLiteral("text");
+    text_block.text = QStringLiteral("看到了");
+    answer.blocks.append(text_block);
+    llm::Message followup;
+    followup.role = QStringLiteral("user");
+    followup.text = QStringLiteral("继续");
+    const QJsonArray replayed = DeepSeekAdapter::build_plain_messages(
+        {current, answer}, followup, QString::fromLatin1(protocol::kOpenAiCompletions));
+    QCOMPARE(replayed.size(), 3);
+    QCOMPARE(replayed.at(0).toObject().value(QStringLiteral("content")).toArray().size(), 2);
+    QCOMPARE(replayed.at(1).toObject().value(QStringLiteral("content")).toString(), QStringLiteral("看到了"));
+    QCOMPARE(replayed.at(2).toObject().value(QStringLiteral("content")).toString(), QStringLiteral("继续"));
+
+    // 超宽图片按 pi-ai 默认策略缩放到 2000px 内并重编码为 JPEG 内联
+    const QString wide_path = QDir(dir.path()).filePath(QStringLiteral("wide.png"));
+    QImage wide(2200, 10, QImage::Format_RGB32);
+    wide.fill(QColor(0, 128, 255));
+    QVERIFY(wide.save(wide_path, "PNG"));
+    llm::Message wide_msg;
+    wide_msg.role = QStringLiteral("user");
+    llm::MessageAttachment wide_att = img;
+    wide_att.localPath = wide_path;
+    wide_msg.attachments.append(wide_att);
+    const QJsonArray wide_messages = DeepSeekAdapter::build_plain_messages(
+        {}, wide_msg, QString::fromLatin1(protocol::kOpenAiCompletions));
+    const QJsonArray wide_blocks = wide_messages.at(0).toObject().value(QStringLiteral("content")).toArray();
+    const QString wide_url = wide_blocks.at(0).toObject().value(QStringLiteral("image_url")).toObject()
+                                 .value(QStringLiteral("url")).toString();
+    const QString jpeg_prefix = QStringLiteral("data:image/jpeg;base64,");
+    QVERIFY(wide_url.startsWith(jpeg_prefix));
+    const QByteArray wide_bytes = QByteArray::fromBase64(wide_url.mid(jpeg_prefix.size()).toLatin1());
+    const QImage decoded = QImage::fromData(wide_bytes);
+    QVERIFY(!decoded.isNull());
+    QVERIFY(decoded.width() <= 2000);
+    QVERIFY(decoded.width() > 1000);
+}
 
 /**
  * @brief       测试历史消息回放与 latest_reminder 注入

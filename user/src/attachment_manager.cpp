@@ -104,6 +104,18 @@ AttachmentManager::~AttachmentManager()
 }
 
 /**
+ * @brief       设置内联附件模式：开启后草稿附件不再上传 DeepSeek，直接标记为就绪等待随请求内联发送
+ *
+ * @param[in]   {inline_mode} bool 是否开启内联附件模式（非 DeepSeek 协议）
+ * @return      none
+ * @doxygen_sig_fp 610b831e5f989dfb
+ */
+void AttachmentManager::set_inline_mode(bool inline_mode)
+{
+    m_inline_mode = inline_mode;
+}
+
+/**
  * @brief       返回允许上传的扩展名列表
  *
  * @return      字符串列表
@@ -395,7 +407,8 @@ QVector<llm::MessageAttachment> AttachmentManager::add_files(const QStringList &
         att.size = fi.size();
         att.mime = mime_for(att.name);
         att.isImage = is_image_extension(att.name);
-        att.uploadState = QStringLiteral("pending");
+        // 内联模式下图片随请求 base64 发送，本地就绪即可，无需走 DeepSeek 文件上传
+        att.uploadState = m_inline_mode ? QStringLiteral("ready") : QStringLiteral("pending");
 
         const QString dir = QDir(attachments_dir()).filePath(att.id);
         QDir().mkpath(dir);
@@ -448,7 +461,8 @@ QVector<llm::MessageAttachment> AttachmentManager::add_files(const QStringList &
         m_jobs.insert(att.id, job);
         created.append(att);
         emit attachment_added(att);
-        enqueue(att.id);
+        if (!m_inline_mode)
+            enqueue(att.id);
     }
     return created;
 }
@@ -504,14 +518,15 @@ llm::MessageAttachment AttachmentManager::add_image(const QImage &image, int exi
     att.mime = QStringLiteral("image/png");
     att.isImage = true;
     att.localPath = path;
-    att.uploadState = QStringLiteral("pending");
+    att.uploadState = m_inline_mode ? QStringLiteral("ready") : QStringLiteral("pending");
 
     Job job;
     job.att = att;
     job.draft = true;
     m_jobs.insert(id, job);
     emit attachment_added(att);
-    enqueue(id);
+    if (!m_inline_mode)
+        enqueue(id);
     if (ok)
         *ok = true;
     return att;
@@ -607,6 +622,9 @@ void AttachmentManager::upload_attachment(
  */
 void AttachmentManager::retry_upload(const QString &id)
 {
+    // 内联模式下图片不需要上传，忽略重试请求
+    if (m_inline_mode)
+        return;
     auto it = m_jobs.find(id);
     if (it == m_jobs.end())
         return;

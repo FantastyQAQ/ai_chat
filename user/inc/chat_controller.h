@@ -139,6 +139,8 @@ public:
     /**
      * @brief       发送用户消息并开始新一轮回复
      *
+     * 非 DeepSeek 协议仅允许图片附件（以 base64 内容块内联发送），文档附件需 DeepSeek 账号协议。
+     *
      * @param[in]   {text} const QString& 文本内容
      * @param[in]   {attachments} const QVector<llm::MessageAttachment>& 附件列表
      * @param[in]   {thinking} bool 是否开启深度思考
@@ -413,7 +415,7 @@ private:
      */
     bool check_provider_ready();
     /**
-     * @brief       当前选中的提供商是否为 DeepSeek 账号（附件上传与联网工具仅支持该协议）
+     * @brief       当前选中的提供商是否为 DeepSeek 账号（DeepSeek 文件上传与联网工具仅支持该协议）
      *
      * @return      判断结果
      * @doxygen_sig_fp 384b47b6f3aa527c

@@ -144,6 +144,14 @@ public:
      */
     void set_deepseek_options_enabled(bool thinking_enabled, bool search_enabled);
     /**
+     * @brief       设置图片附件内联模式（非 DeepSeek 协议下无需等待上传，草稿卡片显示就绪）
+     *
+     * @param[in]   {inline_attachments} bool 是否启用内联附件模式
+     * @return      none
+     * @doxygen_sig_fp 72c8fe1a02c21d1f
+     */
+    void set_inline_attachments(bool inline_attachments);
+    /**
      * @brief       返回深度思考开关是否勾选
      *
      * @return      判断结果
@@ -368,6 +376,7 @@ private:
 
     QVector<llm::MessageAttachment> m_drafts;
     bool m_sending = false;
+    bool m_inline_attachments = false; // 非 DeepSeek 协议下图片附件内联发送，不等待服务端上传
     bool m_thinking_options = true;   // 当前选中模型是否支持深度思考（非 DeepSeek 协议关闭）
     bool m_search_options = true;     // 当前选中模型是否支持联网搜索（仅 deepseek-flash 开启）
 };

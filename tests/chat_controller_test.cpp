@@ -15,6 +15,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSettings>
@@ -120,6 +121,13 @@ private slots:
      * @doxygen_sig_fp ca54fdf52ccb0a40
      */
     void delete_sessions_cleans_managed_attachments();
+    /**
+     * @brief       验证自定义 openai-completions 协议允许图片附件内联发送并拒绝非图片附件
+     *
+     * @return      none
+     * @doxygen_sig_fp 79982cd49f36600a
+     */
+    void custom_provider_images_inline();
 
 private:
     std::unique_ptr<QTemporaryDir> m_cfg_dir;
@@ -381,6 +389,77 @@ void ChatControllerTest::delete_sessions_cleans_managed_attachments()
     QVERIFY(QFileInfo::exists(outside_file));
     Session gone;
     QVERIFY(!store.load_session(s.id, &gone));
+}
+
+/**
+ * @brief       验证自定义 openai-completions 协议允许图片附件内联发送并拒绝非图片附件
+ *
+ * @return      none
+ * @doxygen_sig_fp bfacac939ed20833
+ */
+void ChatControllerTest::custom_provider_images_inline()
+{
+    QTemporaryDir data_dir;
+    QVERIFY(data_dir.isValid());
+    AppSettings settings;
+    settings.set_data_dir(data_dir.path());
+    ModelProvider p;
+    p.id = QStringLiteral("custom-cc");
+    p.name = QStringLiteral("commond_code");
+    p.protocol = QString::fromLatin1(protocol::kOpenAiCompletions);
+    p.baseUrl = QStringLiteral("http://127.0.0.1:9");
+    p.apiKey = QStringLiteral("test-key");
+    p.custom = true;
+    p.models = {QStringLiteral("deepseek/deepseek-v4-flash")};
+    settings.set_providers({p});
+    settings.set_selected_model(p.id, p.models.first());
+
+    SessionStore store(data_dir.path());
+    AttachmentManager attachments(&settings);
+    attachments.set_inline_mode(true);
+
+    Session s = store.create_session();
+    QVERIFY(store.save_session(s));
+    ChatController controller(&settings, &store, &attachments);
+    DeepSeekAdapter *adapter = controller.findChild<DeepSeekAdapter *>();
+    QVERIFY(adapter != nullptr);
+    adapter->retry_policy.maxRetries = 0;
+    controller.switch_session(s.id);
+
+    // 内联模式下图片草稿直接就绪，不触发 DeepSeek 上传
+    QImage image(8, 8, QImage::Format_RGB32);
+    image.fill(Qt::blue);
+    bool ok = false;
+    QString error;
+    const llm::MessageAttachment img = attachments.add_image(image, 0, &ok, &error);
+    QVERIFY2(ok, qPrintable(error));
+    QCOMPARE(img.uploadState, QStringLiteral("ready"));
+    QVERIFY(!img.localPath.isEmpty());
+
+    // 非图片附件在自定义协议下应被明确拒绝且不进入消息列表
+    const QString doc_path = QDir(data_dir.path()).filePath(QStringLiteral("sample.txt"));
+    QVERIFY(write_small_file(doc_path, QByteArray("hello")));
+    QStringList add_errors;
+    const QVector<llm::MessageAttachment> docs = attachments.add_files({doc_path}, 1, &add_errors);
+    QCOMPARE(docs.size(), 1);
+    QSignalSpy error_spy(&controller, &ChatController::error_status);
+    controller.send_message(QStringLiteral("看文档"), docs, false, false);
+    QVERIFY(!controller.is_streaming());
+    QCOMPARE(error_spy.count(), 1);
+    QVERIFY(qvariant_cast<QString>(error_spy.at(0).at(0)).contains(QStringLiteral("仅支持图片附件")));
+
+    // 图片附件应放行并进入请求
+    error_spy.clear();
+    controller.send_message(QStringLiteral("看图"), {img}, false, false);
+    QVERIFY2(error_spy.isEmpty(),
+             error_spy.isEmpty() ? "" : qPrintable(qvariant_cast<QString>(error_spy.at(0).at(0))));
+    QVERIFY(controller.is_streaming());
+    const auto &msgs = controller.current_session().messages;
+    QCOMPARE(msgs.size(), 2);
+    QCOMPARE(msgs.at(0).attachments.size(), 1);
+    QCOMPARE(msgs.at(0).attachments.at(0).localPath, img.localPath);
+
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.is_streaming(), 5000);
 }
 
 /**

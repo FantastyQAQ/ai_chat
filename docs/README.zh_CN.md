@@ -37,7 +37,7 @@
 
 - 第一版未实现：语音输入/朗读、数学公式、Mermaid、消息分支与编辑重生成、移动端布局、深色主题、地区设置。
 - 历史对话：设置 → 数据管理可导入 DeepSeek 导出的 ZIP（会覆盖全部本地对话与附件）或导出全部历史对话；导出不包含 API Key。
-- 模型：设置 → 模型可配置 DeepSeek 账号、第三方提供商（内置目录，需填写 API 密钥，可用环境变量）与自定义 API；输入区底部可切换模型。发送目前支持 DeepSeek、anthropic-messages 与 openai-completions，openai-responses 与 google-generative-ai 仅可配置。
+- 模型：设置 → 模型可配置 DeepSeek 账号、第三方提供商（内置目录，需填写 API 密钥，可用环境变量）与自定义 API；输入区底部可切换模型。发送目前支持 DeepSeek、anthropic-messages 与 openai-completions，openai-responses 与 google-generative-ai 仅可配置。非 DeepSeek 协议（自定义/第三方模型）支持图片附件：图片按 pi-ai 默认策略缩放重编码为 base64 内容块内联随消息发送（单边不超过 2000px、总像素不超过 2048×2048、单张不超过 0.75 MiB）；文档类文件附件仍仅 DeepSeek 账号协议支持。
 - 模型能力（官方实测）：`deepseek-flash` 支持深度思考、联网/链接工具、自动标题、`latest_reminder` 与图片输入；`deepseek-v4-pro` 仅支持深度思考与文本/文档附件，不支持图片输入、联网工具、自动标题与 `latest_reminder`（应用会自动省略这些字段，联网搜索开关对 v4-pro 禁用，图片附件会提示切换模型）。
 - 扩展模式下 `document` 文件块已实测可用（真实上传文本文件后 `deepseek-flash` 与 `deepseek-v4-pro` 均能读取内容）。
 - Markdown 使用 `QTextDocument::setMarkdown` 渲染，复杂 HTML/公式/Mermaid 无法与浏览器完全一致。
@@ -54,3 +54,4 @@
 01. 修复 : 多项接口兼容与稳定性问题并补全注释测试;
 02. 优化 : 新增聊天顶栏与侧栏开关，助手回复改通栏支持复制，对齐输入框与消息列;
 03. 修复 : 代码块内长文本与长路径不换行溢出背景框的问题;
+04. 新增 : 自定义与第三方模型支持图片附件 base64 内联发送;

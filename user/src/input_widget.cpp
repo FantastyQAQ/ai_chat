@@ -413,7 +413,14 @@ void InputWidget::remove_attachment_card(const QString &id)
 bool InputWidget::has_blocking_attachments() const
 {
     for (const auto &a : m_drafts) {
-        if (a.uploadState != QLatin1String("uploaded"))
+        if (m_inline_attachments) {
+            // 内联模式下无需等待服务端上传，但必须存在本地原件；非图片附件交给控制层拦截并给出提示
+            if (a.localPath.trimmed().isEmpty())
+                return true;
+            continue;
+        }
+        // ready 表示附件已在本地就绪（例如从内联模式切换回来），DeepSeek 发送前会由控制层补上传
+        if (a.uploadState != QLatin1String("uploaded") && a.uploadState != QLatin1String("ready"))
             return true;
     }
     return false;
@@ -469,7 +476,9 @@ QWidget *InputWidget::make_attachment_card(const llm::MessageAttachment &att)
 
     QString status_text;
     QString status_color = QStringLiteral("#57606a");
-    if (att.uploadState == QLatin1String("uploading") || att.uploadState == QLatin1String("pending"))
+    if (m_inline_attachments) {
+        status_text = QStringLiteral("%1 · 就绪").arg(MessageWidget::format_size(att.size));
+    } else if (att.uploadState == QLatin1String("uploading") || att.uploadState == QLatin1String("pending"))
         status_text = QStringLiteral("%1 · 上传中…").arg(MessageWidget::format_size(att.size));
     else if (att.uploadState == QLatin1String("uploaded"))
         status_text = QStringLiteral("%1 · 已上传").arg(MessageWidget::format_size(att.size));
@@ -486,7 +495,7 @@ QWidget *InputWidget::make_attachment_card(const llm::MessageAttachment &att)
     info->addWidget(status);
     hl->addLayout(info, 1);
 
-    if (att.uploadState == QLatin1String("failed")) {
+    if (!m_inline_attachments && att.uploadState == QLatin1String("failed")) {
         QToolButton *retry = new QToolButton(card);
         retry->setText(QStringLiteral("重试"));
         retry->setCursor(Qt::PointingHandCursor);
@@ -638,6 +647,22 @@ void InputWidget::set_deepseek_options_enabled(bool thinking_enabled, bool searc
         search_hint = thinking_enabled ? QStringLiteral("仅 deepseek-flash 支持联网搜索")
                                        : QStringLiteral("仅 DeepSeek 账号支持该选项");
     m_search_button->setToolTip(search_hint);
+}
+
+/**
+ * @brief       设置图片附件内联模式（非 DeepSeek 协议下无需等待上传，草稿卡片显示就绪）
+ *
+ * @param[in]   {inline_attachments} bool 是否启用内联附件模式
+ * @return      none
+ * @doxygen_sig_fp de64de07b834e346
+ */
+void InputWidget::set_inline_attachments(bool inline_attachments)
+{
+    if (m_inline_attachments == inline_attachments)
+        return;
+    m_inline_attachments = inline_attachments;
+    rebuild_attachment_cards();
+    on_text_changed();
 }
 
 /**

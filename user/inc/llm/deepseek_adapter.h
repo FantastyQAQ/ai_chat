@@ -1,6 +1,6 @@
 /**
  * @file        deepseek_adapter.h
- * @brief       DeepSeek Anthropic 兼容适配器接口声明（请求组装、SSE 解析与重试）
+ * @brief       DeepSeek / Anthropic / OpenAI 兼容适配器接口声明（请求组装、图片内联、SSE 解析与重试）
  * @author      lch
  * @version     1.0
  * @date        20261223
@@ -100,7 +100,7 @@ public:
      */
     static bool supports_deepseek_extensions(const QString &model);
     /**
-     * @brief       构建 /messages 请求体 JSON
+     * @brief       按协议构建请求体 JSON（DeepSeek / anthropic-messages / openai-completions）
      *
      * @param[in]   {request} const llm::ChatRequest& 请求参数
      * @return      JSON 对象
@@ -124,14 +124,16 @@ public:
      */
     static QJsonObject build_chat_completions_body(const llm::ChatRequest &request);
     /**
-     * @brief       构建不含 DeepSeek 扩展的纯文本消息数组，用于 Messages 与 Chat Completions 协议
+     * @brief       构建不含 DeepSeek 扩展的消息数组，用于 anthropic-messages 与 openai-completions 协议（图片附件以 base64 内容块内联）
      *
      * @param[in]   {history} const QVector<llm::Message>& 历史消息
      * @param[in]   {current} const llm::Message& 本轮用户消息
+     * @param[in]   {protocol_name} const QString& 接入协议，决定图片内容块格式
      * @return      消息数组
-     * @doxygen_sig_fp d5def0492b62f8a5
+     * @doxygen_sig_fp e981213d280d0152
      */
-    static QJsonArray build_plain_messages(const QVector<llm::Message> &history, const llm::Message &current);
+    static QJsonArray build_plain_messages(const QVector<llm::Message> &history, const llm::Message &current,
+                                           const QString &protocol_name = QString());
     /**
      * @brief       构建不支持 DeepSeek 扩展的模型（如 deepseek-v4-pro）的消息数组：保留 document 文件块，不回传图片、工具与思考
      *

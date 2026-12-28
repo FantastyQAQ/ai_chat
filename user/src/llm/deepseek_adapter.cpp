@@ -1,6 +1,6 @@
 /**
  * @file        deepseek_adapter.cpp
- * @brief       DeepSeek 适配器实现：请求体组装、SSE 处理、空闲超时与重试
+ * @brief       DeepSeek / Anthropic / OpenAI 适配器实现：请求体组装、图片内联、SSE 处理、空闲超时与重试
  * @author      lch
  * @version     1.0
  * @date        20261223
@@ -19,16 +19,30 @@
 
 #include "app_info.h"
 
+#include <QBuffer>
+#include <QFile>
+#include <QFileInfo>
+#include <QImage>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkRequest>
 #include <QRegularExpression>
+#include <QSize>
 #include <QUrl>
+
+#include <cmath>
 
 namespace {
 
 const int kIdleTimeoutMs = 300 * 1000;
+// 参考 deepseek-harness pi-ai 默认请求图片策略：单边 ≤2000px、总像素 ≤2048×2048、单张原始字节 ≤0.75MiB
+const int kInlineImageMaxDimension = 2000;
+const qint64 kInlineImageMaxPixels = 2048LL * 2048LL;
+const qint64 kInlineImageMaxBytes = 768LL * 1024LL;
+const int kInlineImageMaxRounds = 10;
+const int kJpegQualities[] = {85, 75, 60};
 
 /**
  * @brief       判断附件是否可用于请求
@@ -279,6 +293,194 @@ QJsonObject build_read_link_result(const llm::MessageBlock &tool_use, const llm:
     if (!raw.contains(QStringLiteral("signature")) && !result_block.resultSignature.isEmpty())
         raw.insert(QStringLiteral("signature"), result_block.resultSignature);
     return raw;
+}
+
+/**
+ * @brief       按扩展名推断内联图片 MIME 类型
+ *
+ * @param[in]   {path} const QString& 图片本地路径
+ * @return      MIME 类型字符串
+ * @doxygen_sig_fp 29d8890aa931b2c5
+ */
+QString image_mime_for_path(const QString &path)
+{
+    const QString ext = QFileInfo(path).suffix().toLower();
+    if (ext == QLatin1String("jpg") || ext == QLatin1String("jpeg"))
+        return QStringLiteral("image/jpeg");
+    if (ext == QLatin1String("webp"))
+        return QStringLiteral("image/webp");
+    if (ext == QLatin1String("gif"))
+        return QStringLiteral("image/gif");
+    if (ext == QLatin1String("bmp"))
+        return QStringLiteral("image/bmp");
+    return QStringLiteral("image/png");
+}
+
+/**
+ * @brief       按 pi-ai 默认策略计算内联图片目标尺寸
+ *
+ * @param[in]   {size} const QSize& 原图尺寸
+ * @return      等比缩放后的目标尺寸
+ * @doxygen_sig_fp e93b3bc79bfea7c6
+ */
+QSize fit_inline_image_size(const QSize &size)
+{
+    if (!size.isValid() || size.isEmpty())
+        return size;
+    double scale = 1.0;
+    const int long_edge = qMax(size.width(), size.height());
+    if (long_edge > kInlineImageMaxDimension)
+        scale = qMin(scale, double(kInlineImageMaxDimension) / long_edge);
+    const qint64 pixels = qint64(size.width()) * size.height();
+    if (pixels > kInlineImageMaxPixels)
+        scale = qMin(scale, std::sqrt(double(kInlineImageMaxPixels) / double(pixels)));
+    if (scale >= 1.0)
+        return size;
+    return QSize(qMax(1, qRound(size.width() * scale)), qMax(1, qRound(size.height() * scale)));
+}
+
+/**
+ * @brief       把超限图片重编码到单张字节上限内（透明图用 PNG，其余用 JPEG 质量阶梯）
+ *
+ * @param[in]   {source} const QImage& 已解码图片
+ * @param[out]  {bytes} QByteArray* 编码后的图片字节
+ * @param[out]  {mime} QString* 编码后的 MIME 类型
+ * @return      成功返回 true
+ * @doxygen_sig_fp d24f4a3c8e5505df
+ */
+bool encode_inline_image(const QImage &source, QByteArray *bytes, QString *mime)
+{
+    if (source.isNull() || !bytes || !mime)
+        return false;
+    const bool alpha = source.hasAlphaChannel();
+    QImage current = source;
+    const QSize fitted = fit_inline_image_size(source.size());
+    if (fitted != source.size())
+        current = source.scaled(fitted, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+
+    for (int round = 0; round < kInlineImageMaxRounds; ++round) {
+        QByteArray encoded;
+        if (alpha) {
+            QBuffer buffer(&encoded);
+            if (!buffer.open(QIODevice::WriteOnly) || !current.save(&buffer, "PNG"))
+                return false;
+        } else {
+            for (int quality : kJpegQualities) {
+                encoded.clear();
+                QBuffer buffer(&encoded);
+                if (!buffer.open(QIODevice::WriteOnly) || !current.save(&buffer, "JPEG", quality))
+                    return false;
+                if (encoded.size() <= kInlineImageMaxBytes)
+                    break;
+            }
+        }
+        if (encoded.size() <= kInlineImageMaxBytes) {
+            *bytes = encoded;
+            *mime = alpha ? QStringLiteral("image/png") : QStringLiteral("image/jpeg");
+            return true;
+        }
+        const int long_edge = qMax(current.width(), current.height());
+        if (long_edge <= 1)
+            return false;
+        // 按体积比例收缩长边并至少减 1 像素，反复重编码直到落入字节上限
+        const double divisor = qMax(1.2, std::sqrt(double(encoded.size()) / (0.85 * kInlineImageMaxBytes)));
+        const int next_edge = qMax(1, qMin(long_edge - 1, int(long_edge / divisor)));
+        const QSize next_size(qMax(1, qRound(double(current.width()) * next_edge / long_edge)),
+                              qMax(1, qRound(double(current.height()) * next_edge / long_edge)));
+        current = current.scaled(next_size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    }
+    return false;
+}
+
+/**
+ * @brief       读取图片附件并准备为可内联发送的字节与 MIME
+ *
+ * 已在限制内且格式为 PNG/JPEG/WebP 的图片直接透传原文件字节，避免无谓重编码；
+ * 超出尺寸、像素或字节限制的图片按 pi-ai 默认策略缩放并重编码。
+ *
+ * @param[in]   {att} const llm::MessageAttachment& 图片附件
+ * @param[out]  {bytes} QByteArray* 图片字节
+ * @param[out]  {mime} QString* MIME 类型
+ * @return      成功返回 true
+ * @doxygen_sig_fp 95b9ca89c48f0027
+ */
+bool prepare_inline_image(const llm::MessageAttachment &att, QByteArray *bytes, QString *mime)
+{
+    if (!att.isImage || att.localPath.trimmed().isEmpty() || !bytes || !mime)
+        return false;
+    const QFileInfo info(att.localPath);
+    if (!info.exists() || !info.isFile())
+        return false;
+    const QString ext = info.suffix().toLower();
+    const bool passthrough_ext = ext == QLatin1String("png") || ext == QLatin1String("jpg")
+                                 || ext == QLatin1String("jpeg") || ext == QLatin1String("webp");
+    QImageReader reader(att.localPath);
+    reader.setAutoTransform(true);
+    const QSize source_size = reader.size();
+    const bool within_limits = source_size.isValid()
+                               && source_size.width() <= kInlineImageMaxDimension
+                               && source_size.height() <= kInlineImageMaxDimension
+                               && qint64(source_size.width()) * source_size.height() <= kInlineImageMaxPixels
+                               && info.size() <= kInlineImageMaxBytes;
+    if (passthrough_ext && within_limits) {
+        QFile file(att.localPath);
+        if (!file.open(QIODevice::ReadOnly))
+            return false;
+        *bytes = file.readAll();
+        *mime = image_mime_for_path(att.localPath);
+        return !bytes->isEmpty();
+    }
+    const QImage image = reader.read();
+    if (image.isNull())
+        return false;
+    return encode_inline_image(image, bytes, mime);
+}
+
+/**
+ * @brief       构造协议对应的图片内容块（OpenAI image_url data URI 或 Anthropic base64 图片块）
+ *
+ * @param[in]   {anthropic} bool 是否为 anthropic-messages 协议
+ * @param[in]   {bytes} const QByteArray& 图片字节
+ * @param[in]   {mime} const QString& 图片 MIME 类型
+ * @return      图片内容块 JSON 对象
+ * @doxygen_sig_fp 3281c3ed13f68121
+ */
+QJsonObject build_inline_image_block(bool anthropic, const QByteArray &bytes, const QString &mime)
+{
+    const QString data = QString::fromLatin1(bytes.toBase64());
+    QJsonObject block;
+    if (anthropic) {
+        block.insert(QStringLiteral("type"), QStringLiteral("image"));
+        QJsonObject source;
+        source.insert(QStringLiteral("type"), QStringLiteral("base64"));
+        source.insert(QStringLiteral("media_type"), mime);
+        source.insert(QStringLiteral("data"), data);
+        block.insert(QStringLiteral("source"), source);
+    } else {
+        block.insert(QStringLiteral("type"), QStringLiteral("image_url"));
+        QJsonObject image_url;
+        image_url.insert(QStringLiteral("url"), QStringLiteral("data:%1;base64,%2").arg(mime, data));
+        block.insert(QStringLiteral("image_url"), image_url);
+    }
+    return block;
+}
+
+/**
+ * @brief       判断用户消息是否有可用于普通协议请求的内容（文本或可内联图片）
+ *
+ * @param[in]   {m} const llm::Message& 用户消息
+ * @return      有可发送内容返回 true
+ * @doxygen_sig_fp f6e8e5d8072e6e91
+ */
+bool user_message_has_plain_content(const llm::Message &m)
+{
+    if (!m.text.isEmpty())
+        return true;
+    for (const auto &a : m.attachments) {
+        if (a.isImage && !a.localPath.trimmed().isEmpty() && QFileInfo::exists(a.localPath))
+            return true;
+    }
+    return false;
 }
 
 } // namespace
@@ -618,8 +820,15 @@ bool DeepSeekAdapter::has_file_blocks(const QJsonArray &messages)
         if (!content.isArray())
             continue;
         for (const QJsonValue &bv : content.toArray()) {
-            const QString t = bv.toObject().value(QStringLiteral("type")).toString();
-            if (t == QLatin1String("image") || t == QLatin1String("document"))
+            const QJsonObject block = bv.toObject();
+            const QString t = block.value(QStringLiteral("type")).toString();
+            if (t != QLatin1String("image") && t != QLatin1String("document"))
+                continue;
+            // 仅 DeepSeek 文件上传块（source.type=file）需要 files beta 头；
+            // anthropic-messages 的 base64 内联图片块不应触发该头
+            const QString source_type = block.value(QStringLiteral("source")).toObject()
+                                            .value(QStringLiteral("type")).toString();
+            if (source_type == QLatin1String("file"))
                 return true;
         }
     }
@@ -627,33 +836,62 @@ bool DeepSeekAdapter::has_file_blocks(const QJsonArray &messages)
 }
 
 /**
- * @brief       构建不含 DeepSeek 扩展的纯文本消息数组，用于 Messages 与 Chat Completions 协议
+ * @brief       构建不含 DeepSeek 扩展的消息数组，用于 anthropic-messages 与 openai-completions 协议
+ *
+ * 参考 deepseek-harness pi-ai：图片附件以 base64 内联内容块随用户消息发送（非图片附件不发送）；
+ * 无图片的用户消息与助手回复仍使用纯文本字符串，保持与既有接口的兼容。
  *
  * @param[in]   {history} const QVector<llm::Message>& 历史消息
  * @param[in]   {current} const llm::Message& 本轮用户消息
+ * @param[in]   {protocol_name} const QString& 接入协议，anthropic-messages 生成 Anthropic 图片块，其余生成 OpenAI image_url
  * @return      消息数组
- * @doxygen_sig_fp 084a9ffbd25d433c
+ * @doxygen_sig_fp bf2eaca60160143f
  */
-QJsonArray DeepSeekAdapter::build_plain_messages(const QVector<llm::Message> &history, const llm::Message &current)
+QJsonArray DeepSeekAdapter::build_plain_messages(const QVector<llm::Message> &history, const llm::Message &current,
+                                                 const QString &protocol_name)
 {
-    // 只保留用户文本与助手正文，思考、工具块与附件不回放
-    auto plain_text_of = [](const llm::Message &m) {
-        if (m.role != QLatin1String("assistant"))
-            return m.text;
-        return assistant_plain_text(m);
+    const bool anthropic = protocol_name == QLatin1String(protocol::kAnthropicMessages);
+    // 用户消息：有可内联图片时组装内容块数组（图片块在前、文本块在后，对齐 DeepSeek 文件块顺序）；
+    // 无图片时回退为纯文本字符串
+    auto build_user = [&anthropic](const llm::Message &m) {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("role"), QStringLiteral("user"));
+        QJsonArray blocks;
+        for (const auto &a : m.attachments) {
+            QByteArray bytes;
+            QString mime;
+            if (!prepare_inline_image(a, &bytes, &mime))
+                continue;
+            blocks.append(build_inline_image_block(anthropic, bytes, mime));
+        }
+        if (blocks.isEmpty()) {
+            obj.insert(QStringLiteral("content"), m.text);
+            return obj;
+        }
+        if (!m.text.isEmpty()) {
+            QJsonObject tb;
+            tb.insert(QStringLiteral("type"), QStringLiteral("text"));
+            tb.insert(QStringLiteral("text"), m.text);
+            blocks.append(tb);
+        }
+        obj.insert(QStringLiteral("content"), blocks);
+        return obj;
     };
-    auto append_message = [&plain_text_of](QJsonArray *out, const llm::Message &m) {
+    auto append_message = [&build_user](QJsonArray *out, const llm::Message &m) {
+        if (m.role == QLatin1String("user")) {
+            out->append(build_user(m));
+            return;
+        }
         QJsonObject o;
-        o.insert(QStringLiteral("role"), m.role == QLatin1String("user") ? QStringLiteral("user")
-                                                                         : QStringLiteral("assistant"));
-        o.insert(QStringLiteral("content"), plain_text_of(m));
+        o.insert(QStringLiteral("role"), QStringLiteral("assistant"));
+        o.insert(QStringLiteral("content"), assistant_plain_text(m));
         out->append(o);
     };
 
     QJsonArray out;
     for (int i = 0; i < history.size(); ++i) {
         const llm::Message &m = history.at(i);
-        if (m.role != QLatin1String("user") || !user_message_has_content(m) || i + 1 >= history.size())
+        if (m.role != QLatin1String("user") || !user_message_has_plain_content(m) || i + 1 >= history.size())
             continue;
         const llm::Message &answer = history.at(i + 1);
         if (answer.role != QLatin1String("assistant") || !assistant_message_usable(answer))
@@ -776,7 +1014,7 @@ QJsonObject DeepSeekAdapter::build_chat_completions_body(const llm::ChatRequest 
 }
 
 /**
- * @brief       构建 /messages 请求体 JSON
+ * @brief       按协议构建请求体 JSON（DeepSeek / anthropic-messages / openai-completions）
  *
  * @param[in]   {request} const llm::ChatRequest& 请求参数
  * @return      JSON 对象

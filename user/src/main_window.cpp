@@ -930,6 +930,9 @@ void MainWindow::on_model_changed(const QString &providerId, const QString &mode
     const bool deepseek = proto.isEmpty() || proto == QLatin1String(protocol::kDeepSeek);
     const bool extended = deepseek && DeepSeekAdapter::supports_deepseek_extensions(model);
     m_input->set_deepseek_options_enabled(deepseek, extended);
+    // 非 DeepSeek 协议图片随请求 base64 内联发送：草稿附件不走上行上传，输入区改为就绪态
+    m_attachments->set_inline_mode(!deepseek);
+    m_input->set_inline_attachments(!deepseek);
     update_api_banner();
 }
 
@@ -971,6 +974,8 @@ void MainWindow::refresh_model_choices()
     const bool deepseek = proto.isEmpty() || proto == QLatin1String(protocol::kDeepSeek);
     const bool extended = deepseek && DeepSeekAdapter::supports_deepseek_extensions(m_settings->selected_model());
     m_input->set_deepseek_options_enabled(deepseek, extended);
+    m_attachments->set_inline_mode(!deepseek);
+    m_input->set_inline_attachments(!deepseek);
 }
 
 /**

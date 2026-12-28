@@ -356,7 +356,7 @@ bool ChatController::check_provider_ready()
 }
 
 /**
- * @brief       当前选中的提供商是否为 DeepSeek 账号（附件上传与联网工具仅支持该协议）
+ * @brief       当前选中的提供商是否为 DeepSeek 账号（DeepSeek 文件上传与联网工具仅支持该协议）
  *
  * @return      判断结果
  * @doxygen_sig_fp 744f3762edcda435
@@ -389,11 +389,23 @@ void ChatController::send_message(const QString &text, const QVector<llm::Messag
     if (!check_provider_ready())
         return;
     if (!attachments.isEmpty() && !is_deepseek_selected()) {
-        emit error_status(QStringLiteral("当前模型暂不支持附件，请移除附件或切换到 DeepSeek 账号。"));
-        return;
+        // 非 DeepSeek 协议参考 deepseek-harness pi-ai：图片以 base64 内联内容块随消息发送，不再走文件上传；
+        // 文档类附件目前仅 DeepSeek 账号协议支持，遇到时明确拒绝，避免静默丢弃
+        for (const auto &a : attachments) {
+            if (!a.isImage) {
+                emit error_status(QStringLiteral("当前模型仅支持图片附件，请移除文件附件或切换到 DeepSeek 账号。"));
+                return;
+            }
+            if (a.localPath.trimmed().isEmpty() || !QFileInfo::exists(a.localPath)) {
+                emit error_status(QStringLiteral("图片文件不存在，请重新添加图片后再发送：%1").arg(a.name));
+                return;
+            }
+        }
     }
-    // deepseek-v4-pro 官方元数据标明输入模态只有 text，图片附件无法识别，提前拦截避免无效上传
-    if (!attachments.isEmpty() && !DeepSeekAdapter::supports_deepseek_extensions(m_settings->selected_model())) {
+    // deepseek-v4-pro 官方元数据标明输入模态只有 text，图片附件无法识别，提前拦截避免无效上传；
+    // 该限制仅针对 DeepSeek 账号协议，自定义/第三方模型由服务端按自身能力判断
+    if (!attachments.isEmpty() && is_deepseek_selected()
+        && !DeepSeekAdapter::supports_deepseek_extensions(m_settings->selected_model())) {
         for (const auto &a : attachments) {
             if (a.isImage) {
                 emit error_status(QStringLiteral("当前模型不支持图片附件，请切换 deepseek-flash 或移除图片。"));
@@ -830,7 +842,7 @@ void ChatController::begin_request_for_round(int user_index)
         // deepseek-v4-pro 不支持工具/标题/reminder/图片，但支持 document 文件块
         req.messages = DeepSeekAdapter::build_basic_messages(history, current);
     } else {
-        req.messages = DeepSeekAdapter::build_plain_messages(history, current);
+        req.messages = DeepSeekAdapter::build_plain_messages(history, current, req.protocol);
     }
     req.hasFileBlocks = DeepSeekAdapter::has_file_blocks(req.messages);
 

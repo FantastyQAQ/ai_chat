@@ -1,6 +1,6 @@
 /**
  * @file        attachment_manager.h
- * @brief       附件管理器接口声明：校验、本地保存、上传队列与失效重传
+ * @brief       附件管理器接口声明：校验、本地保存、上传队列、内联附件模式与失效重传
  * @author      lch
  * @version     1.0
  * @date        20261223
@@ -131,6 +131,14 @@ public:
     static QString validate_attachment(const QString &fileName, qint64 size, int existingCount);
 
     // ---- 实例接口 ----
+    /**
+     * @brief       设置内联附件模式：开启后草稿附件不再上传 DeepSeek，直接标记为就绪等待随请求内联发送
+     *
+     * @param[in]   {inline_mode} bool 是否开启内联附件模式（非 DeepSeek 协议）
+     * @return      none
+     * @doxygen_sig_fp 424f4a710d87a122
+     */
+    void set_inline_mode(bool inline_mode);
     /**
      * @brief       按路径校验并添加多个附件
      *
@@ -328,4 +336,5 @@ private:
     QQueue<QString> m_queue;
     int m_active = 0;
     bool m_shutdown = false;
+    bool m_inline_mode = false; ///< 非 DeepSeek 协议下草稿附件无需上传，添加后直接就绪
 };
