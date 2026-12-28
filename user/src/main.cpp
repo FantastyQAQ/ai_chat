@@ -18,6 +18,7 @@
 #include "update_applier.h"
 
 #include <QApplication>
+#include <QGuiApplication>
 #include <QIcon>
 #include <QStyleFactory>
 
@@ -31,6 +32,12 @@
  */
 int main(int argc, char *argv[])
 {
+    // 4K 屏常见的 125%/150%/175% 为非整数缩放：Qt 6 默认 PassThrough 会按小数倍率缩放，
+    // 字形栅格化落点不在整数像素上，屏幕上文字发虚并带彩边毛刺（截图像素看似正常但实际观感差）。
+    // 此处改为整数倍率策略：175% → 200%，125% → 100%，150% → 100%，按整数像素渲染保证清晰。
+    // 必须在 QApplication 构造前调用，构造后再设置无效。
+    QGuiApplication::setHighDpiScaleFactorRoundingPolicy(
+        Qt::HighDpiScaleFactorRoundingPolicy::RoundPreferFloor);
     QApplication app(argc, argv);
     QCoreApplication::setOrganizationName(QString::fromLatin1(APP_ORG_NAME));
     QCoreApplication::setOrganizationDomain(QString::fromLatin1(APP_ORG_DOMAIN));
