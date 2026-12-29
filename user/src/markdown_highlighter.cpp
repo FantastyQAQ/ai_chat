@@ -15,6 +15,8 @@
  */
 #include "markdown_highlighter.h"
 
+#include "theme.h"
+
 #include <QColor>
 #include <QFont>
 #include <QStringList>
@@ -30,7 +32,7 @@ MarkdownHighlighter::MarkdownHighlighter(QTextDocument *document)
     : QSyntaxHighlighter(document)
 {
     QTextCharFormat keyword_fmt;
-    keyword_fmt.setForeground(QColor(QStringLiteral("#cf222e")));
+    keyword_fmt.setForeground(Theme::color(QStringLiteral("#cf222e")));
     keyword_fmt.setFontWeight(QFont::Bold);
 
     static const QStringList keywords = {
@@ -70,7 +72,7 @@ MarkdownHighlighter::MarkdownHighlighter(QTextDocument *document)
     }
 
     QTextCharFormat string_fmt;
-    string_fmt.setForeground(QColor(QStringLiteral("#0a3069")));
+    string_fmt.setForeground(Theme::color(QStringLiteral("#0a3069")));
     Rule string_rule;
     string_rule.pattern = QRegularExpression(QStringLiteral("\"(?:\\\\.|[^\"\\\\])*\""));
     string_rule.format = string_fmt;
@@ -85,14 +87,14 @@ MarkdownHighlighter::MarkdownHighlighter(QTextDocument *document)
     m_rules.append(backtick);
 
     QTextCharFormat number_fmt;
-    number_fmt.setForeground(QColor(QStringLiteral("#0550ae")));
+    number_fmt.setForeground(Theme::color(QStringLiteral("#0550ae")));
     Rule number_rule;
     number_rule.pattern = QRegularExpression(QStringLiteral("\\b\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?\\b"));
     number_rule.format = number_fmt;
     m_rules.append(number_rule);
 
     QTextCharFormat comment_fmt;
-    comment_fmt.setForeground(QColor(QStringLiteral("#6e7781")));
+    comment_fmt.setForeground(Theme::color(QStringLiteral("#6e7781")));
     comment_fmt.setFontItalic(true);
     Rule slash_comment;
     slash_comment.pattern = QRegularExpression(QStringLiteral("//[^\\n]*"));
@@ -158,7 +160,7 @@ void MarkdownHighlighter::highlightBlock(const QString &text)
             comment_length = em.capturedEnd() - start_index;
         }
         QTextCharFormat comment_fmt;
-        comment_fmt.setForeground(QColor(QStringLiteral("#6e7781")));
+        comment_fmt.setForeground(Theme::color(QStringLiteral("#6e7781")));
         comment_fmt.setFontItalic(true);
         setFormat(start_index, comment_length, comment_fmt);
         start_index = em.hasMatch() ? em.capturedEnd() : -1;

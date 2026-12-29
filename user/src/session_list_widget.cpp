@@ -16,6 +16,8 @@
  */
 #include "session_list_widget.h"
 
+#include "theme.h"
+
 #include <QAction>
 #include <QHBoxLayout>
 #include <QInputDialog>
@@ -50,12 +52,12 @@ QIcon make_checkbox_icon(bool checked)
     const QRectF box(2.5, 2.5, 11, 11);
     if (checked) {
         painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor(QStringLiteral("#0969da")));
+        painter.setBrush(Theme::color(QStringLiteral("#0969da")));
         painter.drawRoundedRect(box, 3, 3);
         painter.setPen(QPen(Qt::white, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         painter.drawPolyline(QPolygonF() << QPointF(5, 8.2) << QPointF(7.2, 10.2) << QPointF(11, 5.8));
     } else {
-        painter.setPen(QPen(QColor(QStringLiteral("#8c959f")), 1.2));
+        painter.setPen(QPen(Theme::color(QStringLiteral("#8c959f")), 1.2));
         painter.setBrush(Qt::white);
         painter.drawRoundedRect(box, 3, 3);
     }
@@ -116,6 +118,14 @@ SessionListWidget::SessionListWidget(QWidget *parent)
     m_unchecked_icon = make_checkbox_icon(false);
     m_pin_icon = make_pin_icon();
     m_blank_icon = make_blank_icon();
+    connect(Theme::notifier(), &ThemeNotifier::changed, this, [this]() {
+        m_checked_icon = make_checkbox_icon(true);
+        m_unchecked_icon = make_checkbox_icon(false);
+        m_pin_icon = make_pin_icon();
+        m_blank_icon = make_blank_icon();
+        refresh_item_icons();
+        update();
+    });
 
     QVBoxLayout *root = new QVBoxLayout(this);
     root->setContentsMargins(12, 12, 12, 10);

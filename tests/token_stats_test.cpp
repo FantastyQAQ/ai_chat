@@ -14,6 +14,7 @@
  * </table>
  */
 #include "deepseek_tokenizer.h"
+#include "theme.h"
 #include "token_stats_line.h"
 #include "token_stats_tracker.h"
 
@@ -66,6 +67,13 @@ private slots:
      * @doxygen_sig_fp 8b80d4afd192a748
      */
     void stats_line_renders_session_and_usage_pills();
+    /**
+     * @brief       验证主题可在运行期即时切换并在切回浅色时还原原始样式
+     *
+     * @return      none
+     * @doxygen_sig_fp eedf388aa558dbd2
+     */
+    void theme_live_switches_and_restores_styles();
 };
 
 /**
@@ -289,6 +297,27 @@ void TokenStatsTest::stats_line_renders_session_and_usage_pills()
     line.set_snapshot(empty);
     QVERIFY(activity->isHidden());
     QVERIFY(usage->isHidden());
+}
+
+/**
+ * @brief       验证主题可在运行期即时切换并在切回浅色时还原原始样式
+ *
+ * @return      none
+ * @doxygen_sig_fp 5566f704e5f242ad
+ */
+void TokenStatsTest::theme_live_switches_and_restores_styles()
+{
+    QWidget widget;
+    widget.setStyleSheet(QStringLiteral("background:#ffffff;color:#1f2328;"));
+    const QString light_sheet = widget.styleSheet();
+    Theme::set_dark(false);
+    Theme::set_dark(true);
+    QVERIFY(Theme::is_dark());
+    QVERIFY(widget.styleSheet().contains(QStringLiteral("#0d1117")));
+    QVERIFY(widget.styleSheet().contains(QStringLiteral("#e6edf3")));
+    Theme::set_dark(false);
+    QVERIFY(!Theme::is_dark());
+    QCOMPARE(widget.styleSheet(), light_sheet);
 }
 
 /**

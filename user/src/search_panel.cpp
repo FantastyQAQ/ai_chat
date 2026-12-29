@@ -15,6 +15,8 @@
  */
 #include "search_panel.h"
 
+#include "theme.h"
+
 #include <QDesktopServices>
 #include <QHBoxLayout>
 #include <QUrl>
@@ -66,6 +68,11 @@ SearchPanel::SearchPanel(QWidget *parent)
     m_view->document()->setDocumentMargin(2);
     connect(m_view, &QTextBrowser::anchorClicked, this, &SearchPanel::on_anchor_clicked);
     root->addWidget(m_view, 1);
+    connect(Theme::notifier(), &ThemeNotifier::changed, this, [this]() {
+        const QVector<llm::SourceItem> copy = m_sources;
+        if (!copy.isEmpty())
+            set_sources(copy);
+    });
 }
 
 /**
@@ -80,7 +87,8 @@ void SearchPanel::set_sources(const QVector<llm::SourceItem> &sources)
     m_sources = sources;
     m_title->setText(QStringLiteral("来源（%1）").arg(sources.size()));
     if (sources.isEmpty()) {
-        m_view->setHtml(QStringLiteral("<p style='color:#8c959f;font-size:12px;'>当前回答没有可展示的来源。</p>"));
+        m_view->setHtml(Theme::adapt(
+            QStringLiteral("<p style='color:#8c959f;font-size:12px;'>当前回答没有可展示的来源。</p>")));
         return;
     }
     QString html = QStringLiteral(
@@ -114,7 +122,7 @@ void SearchPanel::set_sources(const QVector<llm::SourceItem> &sources)
         html += QStringLiteral("</div>");
     }
     html += QStringLiteral("</body></html>");
-    m_view->setHtml(html);
+    m_view->setHtml(Theme::adapt(html));
 }
 
 /**

@@ -17,6 +17,8 @@
  */
 #include "update_notes_dialog.h"
 
+#include "theme.h"
+
 #include <QFile>
 #include <QFont>
 #include <QHBoxLayout>
@@ -101,11 +103,17 @@ UpdateNotesDialog::UpdateNotesDialog(QWidget *parent)
     if (notes.isEmpty()) {
         m_browser->setPlainText(QStringLiteral("未找到更新记录"));
     } else {
-        m_browser->setHtml(convert_notes_to_html(notes));
+        m_browser->setHtml(Theme::adapt(convert_notes_to_html(notes)));
         // setHtml 后光标可能停在文末，导致首次打开就滚到底部；显式回到开头
         m_browser->moveCursor(QTextCursor::Start);
     }
     layout->addWidget(m_browser, 1);
+    if (!notes.isEmpty()) {
+        connect(Theme::notifier(), &ThemeNotifier::changed, this, [this, notes]() {
+            m_browser->setHtml(Theme::adapt(convert_notes_to_html(notes)));
+            m_browser->moveCursor(QTextCursor::Start);
+        });
+    }
 
     // 底部「关闭」按钮：靠右放置
     auto *closeBtn = new QPushButton(QStringLiteral("关闭"), this);

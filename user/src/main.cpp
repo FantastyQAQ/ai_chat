@@ -15,6 +15,7 @@
  */
 #include "app_info.h"
 #include "main_window.h"
+#include "theme.h"
 #include "update_applier.h"
 
 #include <QApplication>
@@ -46,6 +47,8 @@ int main(int argc, char *argv[])
 
     QApplication::setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
     app.setWindowIcon(QIcon(QStringLiteral(":/icon/app_256.ico")));
+    Theme::load_from_settings();
+    Theme::apply(&app);
 
     // 在建窗口之前清理上次在线更新留下的 .old / .new 残留文件
     UpdateApplier::cleanup_leftovers();
@@ -54,6 +57,7 @@ int main(int argc, char *argv[])
     UpdateApplier::cleanup_old_versions();
 
     MainWindow window;
+    Theme::apply_to_all_widgets();
     window.show();
     return app.exec();
 }

@@ -32,6 +32,7 @@ SOURCES += \
     ../user/src/deepseek_tokenizer.cpp \
     ../user/src/token_stats_tracker.cpp \
     ../user/src/token_stats_line.cpp \
+    ../user/src/theme.cpp \
     ../user/src/app_settings.cpp \
     ../user/src/attachment_manager.cpp \
     ../user/src/history_archive.cpp \
@@ -55,6 +56,7 @@ HEADERS += \
     ../user/inc/llm/deepseek_adapter.h \
     ../user/inc/deepseek_tokenizer.h \
     ../user/inc/token_stats_tracker.h \
-    ../user/inc/token_stats_line.h
+    ../user/inc/token_stats_line.h \
+    ../user/inc/theme.h
 
 RESOURCES += ../resources.qrc

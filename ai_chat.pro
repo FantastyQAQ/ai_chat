@@ -59,7 +59,8 @@ SOURCES += \
     user/src/data_settings_page.cpp \
     user/src/deepseek_tokenizer.cpp \
     user/src/token_stats_tracker.cpp \
-    user/src/token_stats_line.cpp
+    user/src/token_stats_line.cpp \
+    user/src/theme.cpp
 
 HEADERS += \
     user/inc/app_info.h \
@@ -98,7 +99,8 @@ HEADERS += \
     user/inc/data_settings_page.h \
     user/inc/deepseek_tokenizer.h \
     user/inc/token_stats_tracker.h \
-    user/inc/token_stats_line.h
+    user/inc/token_stats_line.h \
+    user/inc/theme.h
 
 RC_FILE = $$PWD/ai_chat_resource.rc
 RC_INCLUDEPATH += $$PWD/user/inc

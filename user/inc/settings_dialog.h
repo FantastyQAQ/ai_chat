@@ -18,6 +18,7 @@
 #include "app_settings.h"
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDialog>
 #include <QLineEdit>
 #include <QListWidget>
@@ -96,5 +97,6 @@ private:
     QCheckBox *m_thinking_check = nullptr;
     QCheckBox *m_search_check = nullptr;
     QLineEdit *m_max_tokens_edit = nullptr;
+    QComboBox *m_theme_combo = nullptr;
     bool m_restart_requested = false;
 };

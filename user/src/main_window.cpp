@@ -20,6 +20,7 @@
 #include "llm/deepseek_adapter.h"
 #include "online_update_dialog.h"
 #include "settings_dialog.h"
+#include "theme.h"
 #include "update_applier.h"
 #include "update_notes_dialog.h"
 
@@ -33,6 +34,7 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPixmap>
 #include <QProcess>
 #include <QResizeEvent>
@@ -43,6 +45,7 @@
 #include <QWidget>
 
 #include <algorithm>
+#include <cmath>
 
 namespace {
 
@@ -58,11 +61,51 @@ QIcon make_sidebar_icon()
     pix.fill(Qt::transparent);
     QPainter painter(&pix);
     painter.setRenderHint(QPainter::Antialiasing);
-    const QColor color(QStringLiteral("#57606a"));
+    const QColor color = Theme::color(QStringLiteral("#57606a"));
     painter.setPen(QPen(color, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     painter.setBrush(Qt::NoBrush);
     painter.drawRoundedRect(QRectF(1.5, 2.5, 13, 11), 2, 2);
     painter.drawLine(QPointF(5.5, 4.2), QPointF(5.5, 11.8));
+    return QIcon(pix);
+}
+
+/**
+ * @brief       绘制主题切换图标（浅色模式显示月亮，深色模式显示太阳）
+ *
+ * @param[in]   {dark} bool 当前是否深色主题
+ * @return      16x16 图标
+ * @doxygen_sig_fp 1349fc1ff931eadb
+ */
+QIcon make_theme_toggle_icon(bool dark)
+{
+    QPixmap pix(16, 16);
+    pix.fill(Qt::transparent);
+    QPainter painter(&pix);
+    painter.setRenderHint(QPainter::Antialiasing);
+    const QColor color = Theme::color(QStringLiteral("#57606a"));
+    QPen pen(color, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+    painter.setPen(pen);
+    painter.setBrush(Qt::NoBrush);
+    if (dark) {
+        // 深色模式显示太阳，点击切回浅色
+        painter.drawEllipse(QPointF(8.0, 8.0), 3.1, 3.1);
+        for (int i = 0; i < 8; ++i) {
+            const double angle = i * 3.14159265358979323846 / 4.0;
+            const double cx = std::cos(angle);
+            const double sy = std::sin(angle);
+            painter.drawLine(QPointF(8.0 + cx * 4.8, 8.0 + sy * 4.8),
+                             QPointF(8.0 + cx * 6.6, 8.0 + sy * 6.6));
+        }
+    } else {
+        // 浅色模式显示月亮，点击切到深色
+        QPainterPath moon;
+        moon.addEllipse(QPointF(8.0, 8.0), 5.2, 5.2);
+        QPainterPath cut;
+        cut.addEllipse(QPointF(10.4, 6.4), 4.4, 4.4);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(color);
+        painter.drawPath(moon.subtracted(cut));
+    }
     return QIcon(pix);
 }
 
@@ -240,6 +283,33 @@ void MainWindow::setup_ui()
     m_header_title->setMinimumWidth(60);
     m_header_title->set_full_text(QStringLiteral("新对话"));
     header_layout->addWidget(m_header_title, 1);
+
+    // 新建按钮左侧：主题一键切换图标（浅色显示月亮 / 深色显示太阳）
+    QToolButton *header_theme_btn = new QToolButton(header);
+    header_theme_btn->setObjectName(QStringLiteral("themeToggleButton"));
+    header_theme_btn->setIcon(make_theme_toggle_icon(Theme::is_dark()));
+    header_theme_btn->setIconSize(QSize(16, 16));
+    header_theme_btn->setFixedSize(30, 30);
+    header_theme_btn->setCursor(Qt::PointingHandCursor);
+    header_theme_btn->setToolTip(Theme::is_dark() ? QStringLiteral("切换浅色主题") : QStringLiteral("切换深色主题"));
+    header_theme_btn->setStyleSheet(QStringLiteral(
+        "QToolButton{border:none;border-radius:15px;background:transparent;}"
+        "QToolButton:hover{background:#f3f4f6;}"));
+    connect(header_theme_btn, &QToolButton::clicked, this, [this]() {
+        const bool next_dark = !Theme::is_dark();
+        m_settings->set_dark_theme(next_dark);
+        m_settings->sync();
+        Theme::set_dark(next_dark);
+    });
+    header_layout->addWidget(header_theme_btn);
+    connect(Theme::notifier(), &ThemeNotifier::changed, this, [this]() {
+        if (m_sidebar_button)
+            m_sidebar_button->setIcon(make_sidebar_icon());
+        if (QToolButton *btn = findChild<QToolButton *>(QStringLiteral("themeToggleButton"))) {
+            btn->setIcon(make_theme_toggle_icon(Theme::is_dark()));
+            btn->setToolTip(Theme::is_dark() ? QStringLiteral("切换浅色主题") : QStringLiteral("切换深色主题"));
+        }
+    });
 
     QToolButton *header_new_btn = new QToolButton(header);
     header_new_btn->setText(QStringLiteral("＋ 新建"));
@@ -886,6 +956,9 @@ void MainWindow::on_open_settings()
             restart_application();
             return;
         }
+        // 设置页切换主题时在当前进程内立即生效，无需重启应用
+        if (Theme::is_dark() != m_settings->dark_theme())
+            Theme::set_dark(m_settings->dark_theme());
         m_input->set_thinking_checked(m_settings->thinking_default());
         m_input->set_search_checked(m_settings->search_default());
         update_api_banner();

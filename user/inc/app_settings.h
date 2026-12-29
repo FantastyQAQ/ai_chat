@@ -161,6 +161,22 @@ public:
     void set_max_tokens(int value);
 
     /**
+     * @brief       读取是否使用深色主题
+     *
+     * @return      深色返回 true
+     * @doxygen_sig_fp 9ac82e809733723b
+     */
+    bool dark_theme() const;
+    /**
+     * @brief       保存是否使用深色主题并发出变更信号
+     *
+     * @param[in]   {dark} bool 是否深色
+     * @return      none
+     * @doxygen_sig_fp 3d792151f27cc59d
+     */
+    void set_dark_theme(bool dark);
+
+    /**
      * @brief       读取左侧会话栏是否折叠
      *
      * @return      判断结果

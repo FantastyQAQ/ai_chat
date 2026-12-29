@@ -509,6 +509,30 @@ void AppSettings::set_max_tokens(int value)
 }
 
 /**
+ * @brief       读取是否使用深色主题
+ *
+ * @return      深色返回 true
+ * @doxygen_sig_fp bf72f6522d47ed80
+ */
+bool AppSettings::dark_theme() const
+{
+    return m_settings.value(QStringLiteral("theme/dark"), false).toBool();
+}
+
+/**
+ * @brief       保存是否使用深色主题并发出变更信号
+ *
+ * @param[in]   {dark} bool 是否深色
+ * @return      none
+ * @doxygen_sig_fp cb74312f2f388118
+ */
+void AppSettings::set_dark_theme(bool dark)
+{
+    m_settings.setValue(QStringLiteral("theme/dark"), dark);
+    emit changed();
+}
+
+/**
  * @brief       读取左侧会话栏是否折叠
  *
  * @return      判断结果

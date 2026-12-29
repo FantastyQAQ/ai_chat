@@ -17,6 +17,8 @@
 
 #include "markdown_highlighter.h"
 
+#include "theme.h"
+
 #include <QColor>
 #include <QDesktopServices>
 #include <QClipboard>
@@ -243,13 +245,13 @@ void style_table(QTextTable *table)
             QTextTableCellFormat tcf = cell.format().toTableCellFormat();
             tcf.setBottomBorder(1);
             tcf.setBottomBorderStyle(QTextFrameFormat::BorderStyle_Solid);
-            tcf.setBottomBorderBrush(QColor(QStringLiteral("#d0d7de")));
+            tcf.setBottomBorderBrush(Theme::color(QStringLiteral("#d0d7de")));
             tcf.setLeftPadding(10);
             tcf.setRightPadding(10);
             tcf.setTopPadding(7);
             tcf.setBottomPadding(7);
             if (r == 0)
-                tcf.setBackground(QColor(QStringLiteral("#f6f8fa")));
+                tcf.setBackground(Theme::color(QStringLiteral("#f6f8fa")));
             cell.setFormat(tcf);
         }
     }
@@ -308,7 +310,7 @@ void style_content_document(QTextDocument *doc)
             for (int k = i; k <= j; ++k) {
                 QTextBlock cb = blocks.at(k);
                 QTextBlockFormat bf = cb.blockFormat();
-                bf.setBackground(QColor(QStringLiteral("#f6f8fa")));
+                bf.setBackground(Theme::color(QStringLiteral("#f6f8fa")));
                 // Qt 的 setMarkdown 会给围栏代码块打上 nonBreakableLines=true（不可折行），而水平滚动条已关闭，
                 // 会导致代码块内的长提示词整行冲出灰底与窗口；此处显式解除，让代码块内容在框内正常换行
                 bf.setNonBreakableLines(false);
@@ -388,14 +390,14 @@ void style_content_document(QTextDocument *doc)
         if (!quote_ranges.isEmpty() || !code_ranges.isEmpty()) {
             if (quote) {
                 QTextCharFormat qcf;
-                qcf.setForeground(QColor(QStringLiteral("#57606a")));
+                qcf.setForeground(Theme::color(QStringLiteral("#57606a")));
                 for (const auto &r : quote_ranges)
                     merge_range_format(doc, r.first, r.second, qcf);
             }
             QTextCharFormat ccf;
             ccf.setFontFamilies(QStringList() << code_family);
             ccf.setProperty(QTextFormat::FontPixelSize, 13);
-            ccf.setBackground(QColor(QStringLiteral("#eef1f4")));
+            ccf.setBackground(Theme::color(QStringLiteral("#eef1f4")));
             for (const auto &r : code_ranges)
                 merge_range_format(doc, r.first, r.second, ccf);
         }
@@ -438,6 +440,13 @@ MessageWidget::MessageWidget(QWidget *parent)
     m_root->setContentsMargins(0, 0, 0, 0);
     m_root->setSpacing(0);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+    // 主题热切换后强制按新配色重排 Markdown、代码块与来源 HTML
+    connect(Theme::notifier(), &ThemeNotifier::changed, this, [this]() {
+        if (!m_content)
+            return;
+        m_last_markdown.clear();
+        update_assistant(m_message);
+    });
 }
 
 /**
@@ -1249,7 +1258,7 @@ void MessageWidget::update_sources(const QVector<llm::SourceItem> &sources)
         html += QStringLiteral("</div>");
     }
     html += QStringLiteral("</body></html>");
-    m_sources_view->setHtml(html);
+    m_sources_view->setHtml(Theme::adapt(html));
     m_sources_view->setVisible(m_sources_expanded);
 }
 

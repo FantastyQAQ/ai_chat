@@ -114,6 +114,19 @@ QWidget *SettingsDialog::build_general_page()
     title->setStyleSheet(QStringLiteral("font-size:18px;font-weight:600;color:#1f2328;"));
     layout->addWidget(title);
 
+    QHBoxLayout *theme_row = new QHBoxLayout();
+    QLabel *theme_label = new QLabel(QStringLiteral("主题"), page);
+    m_theme_combo = new QComboBox(page);
+    m_theme_combo->addItem(QStringLiteral("浅色"), false);
+    m_theme_combo->addItem(QStringLiteral("深色"), true);
+    m_theme_combo->setToolTip(QStringLiteral("切换主题后立即生效，无需重启应用"));
+    m_theme_combo->setMaximumWidth(180);
+    m_theme_combo->setCurrentIndex(m_settings->dark_theme() ? 1 : 0);
+    theme_row->addWidget(theme_label);
+    theme_row->addWidget(m_theme_combo, 1);
+    theme_row->addStretch(1);
+    layout->addLayout(theme_row);
+
     m_thinking_check = new QCheckBox(QStringLiteral("默认开启深度思考（仅 DeepSeek 账号）"), page);
     m_search_check = new QCheckBox(QStringLiteral("默认开启联网搜索（仅 DeepSeek 账号）"), page);
     layout->addWidget(m_thinking_check);
@@ -167,6 +180,7 @@ void SettingsDialog::on_save()
     m_settings->set_thinking_default(m_thinking_check->isChecked());
     m_settings->set_search_default(m_search_check->isChecked());
     m_settings->set_max_tokens(max_tokens);
+    m_settings->set_dark_theme(m_theme_combo->currentData().toBool());
     m_settings->sync();
     accept();
 }

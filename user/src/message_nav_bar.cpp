@@ -15,6 +15,8 @@
  */
 #include "message_nav_bar.h"
 
+#include "theme.h"
+
 #include <QEnterEvent>
 #include <QListWidget>
 #include <QListWidgetItem>
@@ -64,6 +66,7 @@ MessageNavBar::MessageNavBar(QWidget *parent)
     m_hide_timer.setSingleShot(true);
     m_hide_timer.setInterval(kHideDelay);
     connect(&m_hide_timer, &QTimer::timeout, m_popup, &QWidget::hide);
+    connect(Theme::notifier(), &ThemeNotifier::changed, this, [this]() { update(); });
 
     hide();
 }
@@ -119,7 +122,7 @@ void MessageNavBar::paintEvent(QPaintEvent *event)
     painter.setPen(Qt::NoPen);
     const int x = (width() - kTickWidth) / 2;
     for (int i = 0; i < m_titles.size(); ++i) {
-        painter.setBrush(i == m_current ? QColor(QStringLiteral("#0969da")) : QColor(QStringLiteral("#afb8c1")));
+        painter.setBrush(i == m_current ? Theme::color(QStringLiteral("#0969da")) : Theme::color(QStringLiteral("#afb8c1")));
         painter.drawRoundedRect(QRect(x, get_tick_y(i) - kTickHeight / 2, kTickWidth, kTickHeight), 1, 1);
     }
 }

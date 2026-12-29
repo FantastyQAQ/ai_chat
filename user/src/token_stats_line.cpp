@@ -15,6 +15,8 @@
  */
 #include "token_stats_line.h"
 
+#include "theme.h"
+
 #include <QEvent>
 #include <QFrame>
 #include <QGridLayout>
@@ -249,7 +251,7 @@ QIcon make_stat_icon(const QString &label)
     QPainter p(&pix);
     p.setRenderHint(QPainter::Antialiasing, true);
     // 位图已按 devicePixelRatio 放大，画笔直接使用 14px 逻辑坐标即可
-    QPen pen(QColor(QStringLiteral("#8c959f")));
+    QPen pen(Theme::color(QStringLiteral("#8c959f")));
     pen.setWidthF(1.2);
     pen.setCapStyle(Qt::RoundCap);
     pen.setJoinStyle(Qt::RoundJoin);
@@ -300,7 +302,7 @@ public:
         // 不启用透明窗口，改用不透明调色板 + 浅色边框，避免内容与下方输入框混在一起难以辨认
         setAutoFillBackground(true);
         QPalette pal = palette();
-        pal.setColor(QPalette::Window, QColor(QStringLiteral("#ffffff")));
+        pal.setColor(QPalette::Window, Theme::color(QStringLiteral("#ffffff")));
         setPalette(pal);
         setStyleSheet(QStringLiteral("QFrame#statsPopup{background:#ffffff;border:1px solid #d0d7de;}"));
     }
@@ -379,6 +381,17 @@ TokenStatsLine::TokenStatsLine(QWidget *parent)
     m_panel_grid->setVerticalSpacing(6);
     m_panel_grid->setColumnMinimumWidth(0, 76);
     pl->addLayout(m_panel_grid);
+
+    connect(Theme::notifier(), &ThemeNotifier::changed, this, [this]() {
+        apply_pill(m_activity_pill, m_activity_view);
+        apply_pill(m_usage_pill, m_usage_view);
+        apply_pill(m_live_pill, m_live_view);
+        QPalette pal = m_popup->palette();
+        pal.setColor(QPalette::Window, Theme::color(QStringLiteral("#ffffff")));
+        m_popup->setPalette(pal);
+        if (m_panel_kind != PanelKind::None)
+            refresh_panel();
+    });
 
     set_snapshot(LiveTokenStatsSnapshot());
 }
