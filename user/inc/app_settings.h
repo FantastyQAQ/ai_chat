@@ -66,14 +66,14 @@ public:
     void set_base_url(const QString &url);
 
     /**
-     * @brief       读取全部模型提供商（DeepSeek 账号始终在首位，旧版本的单个 Key 会自动迁移）
+     * @brief       读取全部模型提供商（未保存过列表时补入默认 DeepSeek 账号并迁移旧版单个 Key）
      *
      * @return      提供商列表
      * @doxygen_sig_fp e195d487fc7c7fa6
      */
     QVector<ModelProvider> providers() const;
     /**
-     * @brief       保存全部模型提供商并发出变更信号
+     * @brief       保存全部模型提供商（清理旧版单 Key 字段）并发出变更信号
      *
      * @param[in]   {list} const QVector<ModelProvider>& 提供商列表
      * @return      none

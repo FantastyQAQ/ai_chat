@@ -408,14 +408,14 @@ private:
      */
     int find_block_position(int stream_index) const;
     /**
-     * @brief       检查当前选中模型的提供商是否可以发送（协议、API Key、根地址与模型）
+     * @brief       检查当前选中的提供商是否存在且可发送（协议、API Key、根地址与模型）
      *
      * @return      判断结果
      * @doxygen_sig_fp fe68ec6e10586b77
      */
     bool check_provider_ready();
     /**
-     * @brief       当前选中的提供商是否为 DeepSeek 账号（DeepSeek 文件上传与联网工具仅支持该协议）
+     * @brief       当前选中的提供商是否为 DeepSeek 账号（按 ID 或协议判断，文件上传与联网工具仅支持该协议）
      *
      * @return      判断结果
      * @doxygen_sig_fp 384b47b6f3aa527c

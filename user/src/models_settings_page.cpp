@@ -110,10 +110,24 @@ ModelsSettingsPage::ModelsSettingsPage(AppSettings *settings, QWidget *parent)
     m_cards_layout->setSpacing(8);
     root->addWidget(cards);
 
+    QHBoxLayout *add_row = new QHBoxLayout();
     QPushButton *add = new QPushButton(QStringLiteral("＋ 添加提供商"), this);
     add->setCursor(Qt::PointingHandCursor);
     connect(add, &QPushButton::clicked, this, &ModelsSettingsPage::on_add_provider);
-    root->addWidget(add, 0, Qt::AlignLeft);
+    add_row->addWidget(add);
+    // DeepSeek 账号删除后提供恢复入口，避免删除后无法再使用 DeepSeek 协议专属功能
+    m_restore_deepseek_button = new QPushButton(QStringLiteral("＋ 添加 DeepSeek 账号"), this);
+    m_restore_deepseek_button->setCursor(Qt::PointingHandCursor);
+    connect(m_restore_deepseek_button, &QPushButton::clicked, this, [this]() {
+        QVector<ModelProvider> list = m_settings->providers();
+        list.prepend(make_deepseek_provider(QString::fromLatin1(APP_DEFAULT_BASE_URL), QString()));
+        m_settings->set_providers(list);
+        reload_cards();
+        emit providers_changed();
+    });
+    add_row->addWidget(m_restore_deepseek_button);
+    add_row->addStretch(1);
+    root->addLayout(add_row);
 
     m_editor = build_editor();
     m_editor->setVisible(false);
@@ -338,8 +352,15 @@ void ModelsSettingsPage::reload_cards()
             item->widget()->deleteLater();
         delete item;
     }
-    for (const ModelProvider &p : m_settings->providers())
+    // DeepSeek 账号缺失时显示恢复入口（默认账号仅在首次使用时自动创建，删除后不自动补回）
+    bool has_deepseek = false;
+    for (const ModelProvider &p : m_settings->providers()) {
+        if (p.id == kDeepSeekId)
+            has_deepseek = true;
         m_cards_layout->addWidget(make_card(p));
+    }
+    if (m_restore_deepseek_button)
+        m_restore_deepseek_button->setVisible(!has_deepseek);
 }
 
 /**
@@ -389,13 +410,11 @@ QWidget *ModelsSettingsPage::make_card(const ModelProvider &provider)
     edit->setCursor(Qt::PointingHandCursor);
     connect(edit, &QPushButton::clicked, this, [this, id]() { on_edit_provider(id); });
     layout->addWidget(edit);
-    if (provider.custom) {
-        QPushButton *remove = new QPushButton(QStringLiteral("删除"), card);
-        remove->setCursor(Qt::PointingHandCursor);
-        remove->setStyleSheet(QStringLiteral("QPushButton{color:#cf222e;}"));
-        connect(remove, &QPushButton::clicked, this, [this, id]() { on_delete_provider(id); });
-        layout->addWidget(remove);
-    }
+    QPushButton *remove = new QPushButton(QStringLiteral("删除"), card);
+    remove->setCursor(Qt::PointingHandCursor);
+    remove->setStyleSheet(QStringLiteral("QPushButton{color:#cf222e;}"));
+    connect(remove, &QPushButton::clicked, this, [this, id]() { on_delete_provider(id); });
+    layout->addWidget(remove);
     return card;
 }
 
@@ -506,7 +525,7 @@ void ModelsSettingsPage::on_edit_provider(const QString &id)
 }
 
 /**
- * @brief       删除自定义提供商
+ * @brief       删除指定提供商（含 DeepSeek 账号与第三方提供商）
  *
  * @param[in]   {id} const QString& 提供商 ID
  * @return      none
@@ -526,8 +545,28 @@ void ModelsSettingsPage::on_delete_provider(const QString &id)
             list.remove(i);
     }
     m_settings->set_providers(list);
-    if (m_settings->selected_provider_id() == id)
-        m_settings->set_selected_model(kDeepSeekId, QString());
+    if (m_settings->selected_provider_id() == id) {
+        // 被删除的提供商正是当前模型：优先切到剩余第一个可发送且带模型的提供商，避免指向已删除项
+        QString next_provider;
+        QString next_model;
+        for (const ModelProvider &p : list) {
+            if (protocol::is_sendable(p.protocol) && !p.models.isEmpty()) {
+                next_provider = p.id;
+                next_model = p.models.first();
+                break;
+            }
+        }
+        if (next_provider.isEmpty()) {
+            for (const ModelProvider &p : list) {
+                if (!p.models.isEmpty()) {
+                    next_provider = p.id;
+                    next_model = p.models.first();
+                    break;
+                }
+            }
+        }
+        m_settings->set_selected_model(next_provider, next_model);
+    }
     if (m_editing_id == id)
         close_editor();
     reload_cards();

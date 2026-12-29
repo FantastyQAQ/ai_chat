@@ -128,6 +128,13 @@ private slots:
      * @doxygen_sig_fp 79982cd49f36600a
      */
     void custom_provider_images_inline();
+    /**
+     * @brief       验证删除 DeepSeek 账号后列表不再自动补回，且首次读取仍保留默认账号
+     *
+     * @return      none
+     * @doxygen_sig_fp 8d1704a704dbddf3
+     */
+    void deepseek_provider_delete_persists();
 
 private:
     std::unique_ptr<QTemporaryDir> m_cfg_dir;
@@ -460,6 +467,40 @@ void ChatControllerTest::custom_provider_images_inline()
     QCOMPARE(msgs.at(0).attachments.at(0).localPath, img.localPath);
 
     QTRY_VERIFY_WITH_TIMEOUT(!controller.is_streaming(), 5000);
+}
+
+/**
+ * @brief       验证删除 DeepSeek 账号后列表不再自动补回，且首次读取仍保留默认账号
+ *
+ * @return      none
+ * @doxygen_sig_fp 638ef653e1958454
+ */
+void ChatControllerTest::deepseek_provider_delete_persists()
+{
+    // 未保存过提供商列表时仍应给出默认的 DeepSeek 账号，保证旧版升级与首次使用体验不变
+    AppSettings settings;
+    const QVector<ModelProvider> initial = settings.providers();
+    QCOMPARE(initial.size(), 1);
+    QCOMPARE(initial.first().id, QStringLiteral("deepseek"));
+
+    // 模拟用户在模型页删除 DeepSeek 后仅剩自定义提供商并保存
+    ModelProvider p;
+    p.id = QStringLiteral("custom-cc");
+    p.name = QStringLiteral("commond_code");
+    p.protocol = QString::fromLatin1(protocol::kOpenAiCompletions);
+    p.baseUrl = QStringLiteral("http://127.0.0.1:9");
+    p.apiKey = QStringLiteral("test-key");
+    p.custom = true;
+    p.models = {QStringLiteral("deepseek/deepseek-v4-flash")};
+    settings.set_providers({p});
+    settings.sync();
+
+    // 重新读取设置时不得因缺少 DeepSeek 而自动补回
+    AppSettings reloaded;
+    const QVector<ModelProvider> list = reloaded.providers();
+    QCOMPARE(list.size(), 1);
+    QCOMPARE(list.first().id, p.id);
+    QVERIFY(reloaded.provider(QStringLiteral("deepseek")).id.isEmpty());
 }
 
 /**

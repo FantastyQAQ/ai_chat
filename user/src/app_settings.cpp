@@ -333,34 +333,31 @@ void AppSettings::set_base_url(const QString &url)
 }
 
 /**
- * @brief       读取全部模型提供商，旧版本的单个 DeepSeek Key 自动迁移为 DeepSeek 账号提供商
+ * @brief       读取全部模型提供商；未保存过列表时补入默认 DeepSeek 账号并迁移旧版单个 Key
  *
  * @return      提供商列表
  * @doxygen_sig_fp ab808bcf2a4b4a8b
  */
 QVector<ModelProvider> AppSettings::providers() const
 {
-    QVector<ModelProvider> list;
-    const QJsonArray arr =
-        QJsonDocument::fromJson(m_settings.value(QStringLiteral("models/providers")).toString().toUtf8()).array();
-    for (const QJsonValue &v : arr)
-        list.append(provider_from_json(v.toObject()));
-
-    bool has_deepseek = false;
-    for (const ModelProvider &p : list) {
-        if (p.id == QLatin1String("deepseek"))
-            has_deepseek = true;
-    }
-    if (!has_deepseek) {
+    const QString stored = m_settings.value(QStringLiteral("models/providers")).toString();
+    // 仅在从未保存过提供商列表（首次启动或从旧版升级）时创建默认 DeepSeek 账号；
+    // 用户删除 DeepSeek 后仍会写入 models/providers（可能是空数组），不能按“缺少 deepseek”重新补回
+    if (stored.isEmpty()) {
         const QString key = m_settings.value(QStringLiteral("api/key")).toString().trimmed();
         const QString base = m_settings.value(QStringLiteral("api/base_url")).toString().trimmed();
-        list.prepend(make_deepseek_provider(base.isEmpty() ? QString::fromLatin1(APP_DEFAULT_BASE_URL) : base, key));
+        return {make_deepseek_provider(base.isEmpty() ? QString::fromLatin1(APP_DEFAULT_BASE_URL) : base, key)};
     }
+
+    QVector<ModelProvider> list;
+    const QJsonArray arr = QJsonDocument::fromJson(stored.toUtf8()).array();
+    for (const QJsonValue &v : arr)
+        list.append(provider_from_json(v.toObject()));
     return list;
 }
 
 /**
- * @brief       保存全部模型提供商并发出变更信号
+ * @brief       保存全部模型提供商（清理旧版单 Key 字段）并发出变更信号
  *
  * @param[in]   {list} const QVector<ModelProvider>& 提供商列表
  * @return      none
@@ -373,6 +370,9 @@ void AppSettings::set_providers(const QVector<ModelProvider> &list)
         arr.append(provider_to_json(p));
     m_settings.setValue(QStringLiteral("models/providers"),
                         QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact)));
+    // 旧版单 Key 字段已迁移到提供商列表，保存时清理，避免删除 DeepSeek 后仍在配置文件中残留明文密钥
+    m_settings.remove(QStringLiteral("api/key"));
+    m_settings.remove(QStringLiteral("api/base_url"));
     emit changed();
 }
 

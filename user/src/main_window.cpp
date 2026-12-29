@@ -926,8 +926,8 @@ void MainWindow::restart_application()
 void MainWindow::on_model_changed(const QString &providerId, const QString &model)
 {
     m_settings->set_selected_model(providerId, model);
-    const QString proto = m_settings->provider(providerId).protocol;
-    const bool deepseek = proto.isEmpty() || proto == QLatin1String(protocol::kDeepSeek);
+    const ModelProvider selected = m_settings->provider(providerId);
+    const bool deepseek = selected.id == QLatin1String("deepseek") || selected.protocol == QLatin1String(protocol::kDeepSeek);
     const bool extended = deepseek && DeepSeekAdapter::supports_deepseek_extensions(model);
     m_input->set_deepseek_options_enabled(deepseek, extended);
     // 非 DeepSeek 协议图片随请求 base64 内联发送：草稿附件不走上行上传，输入区改为就绪态
@@ -970,8 +970,8 @@ void MainWindow::refresh_model_choices()
 {
     m_input->set_model_choices(m_settings->providers(), m_settings->selected_provider_id(),
                                m_settings->selected_model());
-    const QString proto = m_settings->provider(m_settings->selected_provider_id()).protocol;
-    const bool deepseek = proto.isEmpty() || proto == QLatin1String(protocol::kDeepSeek);
+    const ModelProvider selected = m_settings->provider(m_settings->selected_provider_id());
+    const bool deepseek = selected.id == QLatin1String("deepseek") || selected.protocol == QLatin1String(protocol::kDeepSeek);
     const bool extended = deepseek && DeepSeekAdapter::supports_deepseek_extensions(m_settings->selected_model());
     m_input->set_deepseek_options_enabled(deepseek, extended);
     m_attachments->set_inline_mode(!deepseek);

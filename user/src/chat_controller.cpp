@@ -323,7 +323,7 @@ void ChatController::set_session_pinned(const QString &id, bool pinned)
 }
 
 /**
- * @brief       检查当前选中模型的提供商是否可以发送（协议、API Key、根地址与模型）
+ * @brief       检查当前选中的提供商是否存在且可发送（协议、API Key、根地址与模型）
  *
  * @return      判断结果
  * @doxygen_sig_fp 87b3a5e2769b0f0a
@@ -331,6 +331,11 @@ void ChatController::set_session_pinned(const QString &id, bool pinned)
 bool ChatController::check_provider_ready()
 {
     const ModelProvider p = m_settings->provider(m_settings->selected_provider_id());
+    // DeepSeek 账号等提供商可在模型页删除，选中项可能已不存在，先提示重新选择模型
+    if (p.id.isEmpty()) {
+        emit error_status(QStringLiteral("请先在“设置 → 模型”中添加并选择一个模型。"));
+        return false;
+    }
     if (!protocol::is_sendable(p.protocol)) {
         emit error_status(QStringLiteral("“%1”使用的协议（%2）暂不支持发送，请在“设置”中选择其他模型。")
                               .arg(p.name, protocol::display_name(p.protocol)));
@@ -356,15 +361,16 @@ bool ChatController::check_provider_ready()
 }
 
 /**
- * @brief       当前选中的提供商是否为 DeepSeek 账号（DeepSeek 文件上传与联网工具仅支持该协议）
+ * @brief       当前选中的提供商是否为 DeepSeek 账号（按 ID 或协议判断，文件上传与联网工具仅支持该协议）
  *
  * @return      判断结果
  * @doxygen_sig_fp 744f3762edcda435
  */
 bool ChatController::is_deepseek_selected() const
 {
-    const QString proto = m_settings->provider(m_settings->selected_provider_id()).protocol;
-    return proto.isEmpty() || proto == QLatin1String(protocol::kDeepSeek);
+    const ModelProvider p = m_settings->provider(m_settings->selected_provider_id());
+    // 按账号 ID 或协议判断，空配置（无提供商/已删除）不再按 DeepSeek 处理
+    return p.id == QLatin1String("deepseek") || p.protocol == QLatin1String(protocol::kDeepSeek);
 }
 
 /**

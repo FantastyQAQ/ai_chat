@@ -61,7 +61,7 @@ private slots:
      */
     void on_edit_provider(const QString &id);
     /**
-     * @brief       删除自定义提供商
+     * @brief       删除指定提供商（含 DeepSeek 账号与第三方提供商）
      *
      * @param[in]   {id} const QString& 提供商 ID
      * @return      none
@@ -204,6 +204,7 @@ private:
     QNetworkAccessManager *m_nam = nullptr;
 
     QVBoxLayout *m_cards_layout = nullptr;
+    QPushButton *m_restore_deepseek_button = nullptr;
     QFrame *m_editor = nullptr;
     QLabel *m_editor_title = nullptr;
     QLabel *m_editor_desc = nullptr;
