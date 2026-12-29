@@ -130,6 +130,12 @@ struct Message {
     Usage usage;
     QString createdAt;
     QString latestReminder;                    ///< 本轮回复生成时的 latest_reminder 快照（用于跨轮去重与跨天日期还原）
+    // 会话统计计时的持久化字段（旧会话缺省为 0 / -1）
+    qint64 llmMs = 0;                          ///< 模型墙钟耗时（请求发出到结束）
+    qint64 toolMs = 0;                         ///< 工具调用耗时之和
+    qint64 firstTokenDelayMs = -1;             ///< 首 token 延迟，-1 表示未记录
+    qint64 decodeMs = 0;                       ///< 首 token 到结束的解码耗时
+    qint64 decodeTokens = 0;                   ///< 解码耗时对应的官方输出 token
 };
 
 enum class StreamChunkType {

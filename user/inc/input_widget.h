@@ -34,6 +34,8 @@ class QDropEvent;
 class QHBoxLayout;
 class QEvent;
 class QResizeEvent;
+class TokenStatsLine;
+struct LiveTokenStatsSnapshot;
 
 /// 输入区：多行输入（Enter 发送 / Shift+Enter 换行）、附件卡片行、深度思考/联网搜索开关
 class InputWidget : public QWidget {
@@ -190,6 +192,14 @@ public:
      * @doxygen_sig_fp 03521fdf52da643a
      */
     void set_content_layout(int left, int width);
+    /**
+     * @brief       刷新输入框下方的统计状态带（会话统计 / Token 用量 / 实时 Token 统计）
+     *
+     * @param[in]   {snapshot} const LiveTokenStatsSnapshot& 实时统计快照
+     * @return      none
+     * @doxygen_sig_fp 5b6fcb0f925344ce
+     */
+    void set_token_stats_snapshot(const LiveTokenStatsSnapshot &snapshot);
 
 signals:
     /**
@@ -373,6 +383,7 @@ private:
     QToolButton *m_thinking_button = nullptr;
     QToolButton *m_search_button = nullptr;
     QPushButton *m_send_button = nullptr;
+    TokenStatsLine *m_token_stats_line = nullptr;
 
     QVector<llm::MessageAttachment> m_drafts;
     bool m_sending = false;

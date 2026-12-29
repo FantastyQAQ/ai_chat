@@ -153,6 +153,8 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_controller, &ChatController::title_generated, this, &MainWindow::on_title_generated);
     connect(m_controller, &ChatController::status_message, this, &MainWindow::on_status_message);
     connect(m_controller, &ChatController::error_status, this, &MainWindow::on_error_status);
+    connect(m_controller, &ChatController::token_stats_updated, this,
+            [this](const LiveTokenStatsSnapshot &snapshot) { m_input->set_token_stats_snapshot(snapshot); });
 
     connect(m_attachments, &AttachmentManager::attachment_updated, this, &MainWindow::on_attachment_updated);
     connect(m_attachments, &AttachmentManager::attachment_removed, this, &MainWindow::on_attachment_removed);
@@ -162,6 +164,7 @@ MainWindow::MainWindow(QWidget *parent)
     if (m_settings->sider_collapsed())
         m_session_list->hide();
     update_api_banner();
+    m_input->set_token_stats_snapshot(m_controller->token_stats_snapshot());
     m_input->focus_input();
 }
 

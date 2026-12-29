@@ -8,6 +8,7 @@
 |------|----------|
 | [`chat-demo`](https://github.com/deepseek-ai/chat-demo) | API 协议字段与请求体组装、SSE 解析、思考/工具事件合并与历史回放、`latest_reminder`、自动标题、引用与来源展示、附件规则与图片缩放、模型提供商目录、`/models` 密钥校验、历史会话 ZIP 导入导出格式（`export_format_version: 3`） |
 | [`deepseek-harness`](https://github.com/deepseek-ai/deepseek-harness) | LLM 适配器分层、SSE 状态机、错误分类、重试策略（最多 5 次，500 ms 起，上限 10 s，±10% 抖动）、Files API 上传与 `file_id` 重传、思考块与服务端工具块处理、pi-ai 图片 base64 内联策略（单边 ≤2000 px、总像素 ≤2048×2048、单张 ≤0.75 MiB） |
+| [`dsh-live-token-stats`](https://github.com/better-er/dsh-live-token-stats) | 输入框下方实时 Token 统计状态带：DeepSeek V4 BPE 分词估算、DSML 工具调用还原、窗口速度、首字延迟、停顿统计、结算估算/实际偏差与详情面板交互 |
 | 同作者既有 Qt 工程 | qmake 工程结构、构建/部署脚本、Fusion 浅色主题，以及在线更新（清单签名验签、下载校验、启动新版本）与更新说明窗口的实现方式 |
 
 ## 已实现功能
@@ -36,6 +37,7 @@
 
 - Fusion 浅色主题；聊天顶栏与可折叠侧栏；助手回复通栏展示、复制按钮与代码块复制按钮；Markdown 渲染与代码块语法高亮；代码块内长文本与长路径自动换行。
 - 4K 屏非整数缩放适配：启动时采用整数倍率策略，避免文字发虚与彩边毛刺。
+- 统计胶囊：输入框下方显示会话统计（轮次/步骤、模型与工具用时、TTFT、输出速度）、Token 用量（总量、缓存命中与分项）以及实时 Token 统计（窗口速度、输出、首字延迟、停顿与估算/实际偏差），点击各自胶囊弹出详情面板。
 - 在线更新：清单 RSA-2048 验签 + SHA256 校验、下载并启动新版本、新版本启动后清理旧版 exe；帮助菜单提供「更新说明」窗口。
 
 ## 构建

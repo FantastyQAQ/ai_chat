@@ -56,7 +56,10 @@ SOURCES += \
     user/src/history_archive.cpp \
     user/src/model_provider.cpp \
     user/src/models_settings_page.cpp \
-    user/src/data_settings_page.cpp
+    user/src/data_settings_page.cpp \
+    user/src/deepseek_tokenizer.cpp \
+    user/src/token_stats_tracker.cpp \
+    user/src/token_stats_line.cpp
 
 HEADERS += \
     user/inc/app_info.h \
@@ -92,7 +95,10 @@ HEADERS += \
     user/inc/history_archive.h \
     user/inc/model_provider.h \
     user/inc/models_settings_page.h \
-    user/inc/data_settings_page.h
+    user/inc/data_settings_page.h \
+    user/inc/deepseek_tokenizer.h \
+    user/inc/token_stats_tracker.h \
+    user/inc/token_stats_line.h
 
 RC_FILE = $$PWD/ai_chat_resource.rc
 RC_INCLUDEPATH += $$PWD/user/inc

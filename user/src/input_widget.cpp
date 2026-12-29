@@ -17,6 +17,7 @@
 
 #include "attachment_manager.h"
 #include "message_widget.h"
+#include "token_stats_line.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -314,6 +315,10 @@ InputWidget::InputWidget(QWidget *parent)
 
     fl->addLayout(controls);
     root->addWidget(frame);
+
+    // 输入框下方实时 Token 统计状态带（对齐 dsh-live-token-stats 插件的外观与交互）
+    m_token_stats_line = new TokenStatsLine(content);
+    root->addWidget(m_token_stats_line);
 
     // 统一走一次文本变化处理，使初始高度与后续自适应公式完全一致，避免首字输入时高度跳动
     on_text_changed();
@@ -795,6 +800,19 @@ void InputWidget::set_content_layout(int left, int width)
     m_content_left = left;
     m_content_width = width;
     update_outer_margins();
+}
+
+/**
+ * @brief       刷新输入框下方的统计状态带（会话统计 / Token 用量 / 实时 Token 统计）
+ *
+ * @param[in]   {snapshot} const LiveTokenStatsSnapshot& 实时统计快照
+ * @return      none
+ * @doxygen_sig_fp 46d1e68ae874c766
+ */
+void InputWidget::set_token_stats_snapshot(const LiveTokenStatsSnapshot &snapshot)
+{
+    if (m_token_stats_line)
+        m_token_stats_line->set_snapshot(snapshot);
 }
 
 /**

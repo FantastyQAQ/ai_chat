@@ -11,7 +11,7 @@ if errorlevel 1 exit /b 1
 if errorlevel 1 exit /b 1
 if not exist build mkdir build
 set TEST_EXIT=0
-for %%S in (sse translator serialization retry attachment history provider data_dir controller) do (
+for %%S in (sse translator serialization retry attachment history provider data_dir controller token_stats) do (
     set AI_CHAT_TEST_SUITE=%%S
     release\ai_chat_tests.exe -o build\test_%%S.txt,txt
     if not "!errorlevel!"=="0" set TEST_EXIT=1

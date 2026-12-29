@@ -331,6 +331,16 @@ QJsonObject message_to_json(const Message &m)
     o.insert(QStringLiteral("createdAt"), m.createdAt);
     if (!m.latestReminder.isEmpty())
         o.insert(QStringLiteral("latestReminder"), m.latestReminder);
+    if (m.llmMs > 0 || m.toolMs > 0 || m.firstTokenDelayMs >= 0 || m.decodeMs > 0 || m.decodeTokens > 0) {
+        QJsonObject stats;
+        stats.insert(QStringLiteral("llmMs"), static_cast<double>(m.llmMs));
+        stats.insert(QStringLiteral("toolMs"), static_cast<double>(m.toolMs));
+        if (m.firstTokenDelayMs >= 0)
+            stats.insert(QStringLiteral("firstTokenDelayMs"), static_cast<double>(m.firstTokenDelayMs));
+        stats.insert(QStringLiteral("decodeMs"), static_cast<double>(m.decodeMs));
+        stats.insert(QStringLiteral("decodeTokens"), static_cast<double>(m.decodeTokens));
+        o.insert(QStringLiteral("stats"), stats);
+    }
     return o;
 }
 
@@ -359,6 +369,16 @@ Message message_from_json(const QJsonObject &o)
     m.usage = usage_from_json(o.value(QStringLiteral("usage")).toObject());
     m.createdAt = o.value(QStringLiteral("createdAt")).toString();
     m.latestReminder = o.value(QStringLiteral("latestReminder")).toString();
+    const QJsonObject stats = o.value(QStringLiteral("stats")).toObject();
+    if (!stats.isEmpty()) {
+        m.llmMs = static_cast<qint64>(stats.value(QStringLiteral("llmMs")).toDouble());
+        m.toolMs = static_cast<qint64>(stats.value(QStringLiteral("toolMs")).toDouble());
+        if (stats.contains(QStringLiteral("firstTokenDelayMs")))
+            m.firstTokenDelayMs =
+                static_cast<qint64>(stats.value(QStringLiteral("firstTokenDelayMs")).toDouble());
+        m.decodeMs = static_cast<qint64>(stats.value(QStringLiteral("decodeMs")).toDouble());
+        m.decodeTokens = static_cast<qint64>(stats.value(QStringLiteral("decodeTokens")).toDouble());
+    }
     return m;
 }
 

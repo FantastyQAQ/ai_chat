@@ -100,6 +100,10 @@ ChatController::ChatController(AppSettings *settings, SessionStore *store, Attac
     m_round_timer.setSingleShot(true);
     connect(&m_round_timer, &QTimer::timeout, this, &ChatController::on_round_delay_timeout);
 
+    // 实时 Token 统计：生成中约 10 Hz 刷新快照，空闲时由状态切换一次性通知
+    m_token_stats_timer.setInterval(100);
+    connect(&m_token_stats_timer, &QTimer::timeout, this, [this]() { emit_token_stats(); });
+
     m_round_thinking = m_settings->thinking_default();
     m_round_search = m_settings->search_default();
 }
@@ -152,6 +156,7 @@ void ChatController::load_initial()
             emit sessions_changed();
             emit session_switched(m_session.id);
             emit session_updated();
+            sync_session_token_stats();
             return;
         }
     }
@@ -160,6 +165,7 @@ void ChatController::load_initial()
     emit sessions_changed();
     emit session_switched(m_session.id);
     emit session_updated();
+    sync_session_token_stats();
 }
 
 /**
@@ -179,6 +185,7 @@ void ChatController::new_session()
     emit session_switched(m_session.id);
     emit session_updated();
     emit sessions_changed();
+    sync_session_token_stats();
 }
 
 /**
@@ -207,6 +214,7 @@ void ChatController::switch_session(const QString &id)
     m_settings->set_last_session_id(id);
     emit session_switched(id);
     emit session_updated();
+    sync_session_token_stats();
 }
 
 /**
@@ -249,6 +257,7 @@ void ChatController::delete_sessions(const QStringList &ids)
                 emit session_switched(m_session.id);
                 emit session_updated();
                 emit sessions_changed();
+                sync_session_token_stats();
                 return;
             }
         }
@@ -257,6 +266,7 @@ void ChatController::delete_sessions(const QStringList &ids)
         emit session_switched(m_session.id);
         emit session_updated();
         emit sessions_changed();
+        sync_session_token_stats();
         return;
     }
     emit sessions_changed();
@@ -853,6 +863,12 @@ void ChatController::begin_request_for_round(int user_index)
     req.hasFileBlocks = DeepSeekAdapter::has_file_blocks(req.messages);
 
     set_streaming(true);
+    m_stream_tool_info.clear();
+    m_tool_start_ms.clear();
+    m_step_tool_ms = 0;
+    m_token_stats.begin_step(QDateTime::currentMSecsSinceEpoch());
+    m_token_stats_timer.start();
+    emit_token_stats();
     m_adapter->send_request(req);
 }
 
@@ -911,6 +927,7 @@ void ChatController::finalize_stopped()
             update_assistant(m_current_assistant_index);
         }
     }
+    finish_token_stats_step();
     set_streaming(false);
     save_current();
     emit sessions_changed();
@@ -934,6 +951,7 @@ void ChatController::fail_round_without_adapter(const QString &message, const QS
         a.errorRetryable = true;
         update_assistant(m_current_assistant_index);
     }
+    finish_token_stats_step();
     set_streaming(false);
     save_current();
     emit error_status(message);
@@ -953,12 +971,21 @@ void ChatController::on_chunk(const llm::StreamChunk &chunk)
         return;
     llm::Message &a = m_session.messages[m_current_assistant_index];
 
+    const qint64 now_ms = QDateTime::currentMSecsSinceEpoch();
     switch (chunk.type) {
     case llm::StreamChunkType::BlockStart: {
         llm::MessageBlock b = chunk.block;
         const int pos = a.blocks.size();
         a.blocks.append(b);
         m_block_positions.insert(chunk.index, pos);
+        if (!b.name.isEmpty())
+            m_stream_tool_info.insert(chunk.index, qMakePair(b.id, b.name));
+        // 服务端工具调用：记录发起时刻，结果块到达时累计工具耗时（对应 sessionStats.toolMs）
+        if (b.type == QLatin1String("server_tool_use") && !b.id.isEmpty()) {
+            m_tool_start_ms.insert(b.id, now_ms);
+        } else if (!b.toolUseId.isEmpty() && m_tool_start_ms.contains(b.toolUseId)) {
+            m_step_tool_ms += qMax<qint64>(0, now_ms - m_tool_start_ms.take(b.toolUseId));
+        }
         emit message_updated(m_current_assistant_index);
         break;
     }
@@ -966,6 +993,17 @@ void ChatController::on_chunk(const llm::StreamChunk &chunk)
     case llm::StreamChunkType::ThinkingDelta:
     case llm::StreamChunkType::SignatureDelta:
     case llm::StreamChunkType::CitationDelta: {
+        if (chunk.type == llm::StreamChunkType::TextDelta) {
+            TokenStatsDelta delta;
+            delta.kind = TokenStatsDelta::Kind::Text;
+            delta.text = chunk.text;
+            m_token_stats.fold_delta(delta, now_ms);
+        } else if (chunk.type == llm::StreamChunkType::ThinkingDelta) {
+            TokenStatsDelta delta;
+            delta.kind = TokenStatsDelta::Kind::Reasoning;
+            delta.text = chunk.text;
+            m_token_stats.fold_delta(delta, now_ms);
+        }
         const int pos = find_block_position(chunk.index);
         if (pos < 0)
             break;
@@ -980,6 +1018,17 @@ void ChatController::on_chunk(const llm::StreamChunk &chunk)
             b.citations.append(chunk.citation);
         }
         emit message_updated(m_current_assistant_index);
+        break;
+    }
+    case llm::StreamChunkType::InputJsonDelta: {
+        // 工具调用参数片段同样计入输出 token，按块 index 还原工具名与 ID
+        const QPair<QString, QString> info = m_stream_tool_info.value(chunk.index);
+        TokenStatsDelta delta;
+        delta.kind = TokenStatsDelta::Kind::ToolCall;
+        delta.id = info.first.isEmpty() ? QString::number(chunk.index) : info.first;
+        delta.name = info.second;
+        delta.text = chunk.partialJson;
+        m_token_stats.fold_delta(delta, now_ms);
         break;
     }
     case llm::StreamChunkType::BlockStop: {
@@ -999,6 +1048,7 @@ void ChatController::on_chunk(const llm::StreamChunk &chunk)
     }
     case llm::StreamChunkType::Usage: {
         a.usage = chunk.usage;
+        m_token_stats.fold_usage(chunk.usage.outputTokens);
         break;
     }
     case llm::StreamChunkType::StopReason: {
@@ -1063,6 +1113,7 @@ void ChatController::on_finished(const QVector<llm::MessageBlock> &blocks, const
 
     m_file_retry_count = 0;
     m_cancel_requested = false;
+    finish_token_stats_step();
     update_assistant(m_current_assistant_index);
     set_streaming(false);
     save_current();
@@ -1089,6 +1140,7 @@ void ChatController::finalize_error(const llm::LlmError &error)
         update_assistant(m_current_assistant_index);
     }
     m_cancel_requested = false;
+    finish_token_stats_step();
     set_streaming(false);
     save_current();
     emit sessions_changed();
@@ -1226,6 +1278,120 @@ void ChatController::handle_file_retry(const llm::LlmError &error)
 void ChatController::on_retry_scheduled(int attempt, int delayMs)
 {
     emit status_message(QStringLiteral("请求失败，%1 秒后进行第 %2 次重试…").arg(delayMs / 1000.0, 0, 'f', 1).arg(attempt));
+}
+
+/**
+ * @brief       获取当前会话的实时 Token 统计快照
+ *
+ * @return      实时统计快照
+ * @doxygen_sig_fp daef7985074e8730
+ */
+LiveTokenStatsSnapshot ChatController::token_stats_snapshot()
+{
+    LiveTokenStatsSnapshot snap = m_token_stats.snapshot(QDateTime::currentMSecsSinceEpoch());
+    fill_session_totals(&snap);
+    return snap;
+}
+
+/**
+ * @brief       把当前会话的全会话统计与 token 用量填入快照
+ *
+ * @param[in,out] {snap} LiveTokenStatsSnapshot* 快照
+ * @return      none
+ * @doxygen_sig_fp 34989e46ffc2d147
+ */
+void ChatController::fill_session_totals(LiveTokenStatsSnapshot *snap) const
+{
+    snap->session_stats = SessionStatsTotals();
+    snap->token_usage = TokenUsageTotals();
+    bool open_turn = false;
+    for (const llm::Message &m : m_session.messages) {
+        if (m.role == QLatin1String("user")) {
+            open_turn = true;
+            continue;
+        }
+        if (m.role != QLatin1String("assistant"))
+            continue;
+        snap->token_usage.uncached_input_tokens += m.usage.inputTokens;
+        snap->token_usage.output_tokens += m.usage.outputTokens;
+        snap->token_usage.cache_read_tokens += m.usage.cacheReadTokens;
+        snap->token_usage.cache_write_tokens += m.usage.cacheCreationTokens;
+        if (m.status == QLatin1String("streaming"))
+            continue;
+        snap->session_stats.steps += 1;
+        if (open_turn) {
+            snap->session_stats.turns += 1;
+            open_turn = false;
+        }
+        snap->session_stats.llm_ms += m.llmMs;
+        snap->session_stats.tool_ms += m.toolMs;
+        if (m.firstTokenDelayMs >= 0) {
+            snap->session_stats.ttft_ms += m.firstTokenDelayMs;
+            snap->session_stats.ttft_steps += 1;
+        }
+        snap->session_stats.decode_ms += m.decodeMs;
+        snap->session_stats.decode_tokens += m.decodeTokens;
+    }
+}
+
+/**
+ * @brief       发出一次当前实时 Token 统计快照
+ *
+ * @return      none
+ * @doxygen_sig_fp 7017dfdd58aa3d52
+ */
+void ChatController::emit_token_stats()
+{
+    emit token_stats_updated(token_stats_snapshot());
+}
+
+/**
+ * @brief       结束当前步骤的实时 Token 统计并冻结结算
+ *
+ * @return      none
+ * @doxygen_sig_fp 771c1239c33f3edc
+ */
+void ChatController::finish_token_stats_step()
+{
+    m_token_stats_timer.stop();
+    const bool step_updated = m_token_stats.has_active_step() && m_token_stats.active_has_output();
+    m_token_stats.end_step(QDateTime::currentMSecsSinceEpoch());
+    const TokenStatsSettled settled = m_token_stats.last_settled();
+    if (m_current_assistant_index >= 0 && m_current_assistant_index < m_session.messages.size()
+        && m_session.messages.at(m_current_assistant_index).role == QLatin1String("assistant")) {
+        llm::Message &a = m_session.messages[m_current_assistant_index];
+        if (step_updated && settled.valid) {
+            a.llmMs = qMax<qint64>(0, settled.end_ms - settled.start_ms);
+            a.toolMs = m_step_tool_ms;
+            if (settled.has_first_token) {
+                a.firstTokenDelayMs = qMax<qint64>(0, settled.first_token_ms - settled.start_ms);
+                if (settled.has_actual) {
+                    a.decodeMs = qMax<qint64>(0, settled.end_ms - settled.first_token_ms);
+                    a.decodeTokens = settled.actual_tokens;
+                }
+            }
+        }
+    }
+    m_tool_start_ms.clear();
+    m_step_tool_ms = 0;
+    if (m_token_stats.last_settled().valid)
+        m_session_token_settled.insert(m_session.id, m_token_stats.last_settled());
+    emit_token_stats();
+}
+
+/**
+ * @brief       切换会话时恢复该会话上次结算的 Token 统计
+ *
+ * @return      none
+ * @doxygen_sig_fp 2570284ad15e0ee0
+ */
+void ChatController::sync_session_token_stats()
+{
+    if (m_streaming)
+        return;
+    m_token_stats.reset_active();
+    m_token_stats.set_last_settled(m_session_token_settled.value(m_session.id));
+    emit_token_stats();
 }
 
 /**

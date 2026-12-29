@@ -5,4 +5,7 @@
     <qresource prefix="/docs">
         <file alias="README.zh_CN.md">docs/README.zh_CN.md</file>
     </qresource>
+    <qresource prefix="/tokenizer">
+        <file alias="deepseek_v4.bin">resources/deepseek_v4_tokenizer.bin</file>
+    </qresource>
 </RCC>

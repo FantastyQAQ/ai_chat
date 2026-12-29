@@ -19,9 +19,12 @@
 #include "attachment_manager.h"
 #include "llm/deepseek_adapter.h"
 #include "session_store.h"
+#include "token_stats_tracker.h"
 
+#include <QHash>
 #include <QMap>
 #include <QObject>
+#include <QPair>
 #include <QStringList>
 #include <QTimer>
 
@@ -64,6 +67,13 @@ public:
      * @doxygen_sig_fp 2c5c0146f828aa96
      */
     SessionStore *store() const { return m_store; }
+    /**
+     * @brief       获取当前会话的实时 Token 统计快照
+     *
+     * @return      实时统计快照
+     * @doxygen_sig_fp 00fe033ceed8257c
+     */
+    LiveTokenStatsSnapshot token_stats_snapshot();
 
     /**
      * @brief       获取当前会话
@@ -253,6 +263,14 @@ signals:
      * @doxygen_sig_fp 3e64e797561390ca
      */
     void error_status(const QString &text);
+    /**
+     * @brief       信号：输入框下方统计快照已更新（会话统计 / Token 用量 / 实时 Token 统计）
+     *
+     * @param[in]   {snapshot} const LiveTokenStatsSnapshot& 实时统计快照
+     * @return      none
+     * @doxygen_sig_fp 92ee24500c8974b0
+     */
+    void token_stats_updated(const LiveTokenStatsSnapshot &snapshot);
 
 private slots:
     /**
@@ -462,6 +480,35 @@ private:
      * @doxygen_sig_fp 83721c48fb8e5b7d
      */
     void cleanup_session_attachments(const Session &session);
+    /**
+     * @brief       发出一次当前实时 Token 统计快照
+     *
+     * @return      none
+     * @doxygen_sig_fp c3eed906d3f18e53
+     */
+    void emit_token_stats();
+    /**
+     * @brief       结束当前步骤的实时 Token 统计并冻结结算
+     *
+     * @return      none
+     * @doxygen_sig_fp b4dda426e325d621
+     */
+    void finish_token_stats_step();
+    /**
+     * @brief       切换会话时恢复该会话上次结算的 Token 统计
+     *
+     * @return      none
+     * @doxygen_sig_fp da7aae2ec983acf0
+     */
+    void sync_session_token_stats();
+    /**
+     * @brief       把当前会话的全会话统计与 token 用量填入快照
+     *
+     * @param[in,out] {snap} LiveTokenStatsSnapshot* 快照
+     * @return      none
+     * @doxygen_sig_fp 4f5c358ab3d748f4
+     */
+    void fill_session_totals(LiveTokenStatsSnapshot *snap) const;
 
     AppSettings *m_settings = nullptr;
     SessionStore *m_store = nullptr;
@@ -484,4 +531,10 @@ private:
     int m_upload_user_index = -1;
     QMap<int, int> m_block_positions; // 翻译器块 index -> 消息 blocks 下标
     QTimer m_round_timer;
+    TokenStatsTracker m_token_stats;
+    QTimer m_token_stats_timer;
+    QHash<QString, TokenStatsSettled> m_session_token_settled; // 各会话上次结算统计
+    QHash<int, QPair<QString, QString>> m_stream_tool_info;    // 流式块 index -> {工具调用 ID, 名称}
+    QHash<QString, qint64> m_tool_start_ms;                    // 服务端工具调用 ID -> 开始墙钟毫秒
+    qint64 m_step_tool_ms = 0;                                 // 当前步骤工具调用累计耗时
 };

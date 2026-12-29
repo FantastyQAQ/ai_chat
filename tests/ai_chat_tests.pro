@@ -28,6 +28,10 @@ SOURCES += \
     provider_test.cpp \
     data_dir_test.cpp \
     chat_controller_test.cpp \
+    token_stats_test.cpp \
+    ../user/src/deepseek_tokenizer.cpp \
+    ../user/src/token_stats_tracker.cpp \
+    ../user/src/token_stats_line.cpp \
     ../user/src/app_settings.cpp \
     ../user/src/attachment_manager.cpp \
     ../user/src/history_archive.cpp \
@@ -48,4 +52,9 @@ HEADERS += \
     ../user/inc/attachment_manager.h \
     ../user/inc/chat_controller.h \
     ../user/inc/llm/llm_adapter.h \
-    ../user/inc/llm/deepseek_adapter.h
+    ../user/inc/llm/deepseek_adapter.h \
+    ../user/inc/deepseek_tokenizer.h \
+    ../user/inc/token_stats_tracker.h \
+    ../user/inc/token_stats_line.h
+
+RESOURCES += ../resources.qrc

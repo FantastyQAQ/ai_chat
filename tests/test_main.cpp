@@ -104,8 +104,18 @@ int run_data_dir_tests(int argc, char **argv);
  */
 int run_chat_controller_tests(int argc, char **argv);
 
+/**
+ * @brief       运行实时 Token 统计测试套件
+ *
+ * @param[in]   {argc} int 命令行参数个数
+ * @param[in]   {argv} char** 命令行参数数组
+ * @return      测试执行状态码
+ * @doxygen_sig_fp ada2b5c954a0c820
+ */
+int run_token_stats_tests(int argc, char **argv);
+
 // 可通过环境变量 AI_CHAT_TEST_SUITE 指定单个测试套件：
-// sse / translator / serialization / retry / attachment / history / provider / data_dir / controller。
+// sse / translator / serialization / retry / attachment / history / provider / data_dir / controller / token_stats。
 // 不设置时依次运行全部套件。scripts\build_tests.bat 用该变量逐套件收集 QtTest 输出。
 /**
  * @brief       测试入口：按 AI_CHAT_TEST_SUITE 运行指定或全部测试套件
@@ -138,6 +148,8 @@ int main(int argc, char **argv)
         status |= run_data_dir_tests(argc, argv);
     if (suite.isEmpty() || suite == QLatin1String("controller"))
         status |= run_chat_controller_tests(argc, argv);
+    if (suite.isEmpty() || suite == QLatin1String("token_stats"))
+        status |= run_token_stats_tests(argc, argv);
     std::fprintf(stderr, "test exit status: %d\n", status);
     return status;
 }
